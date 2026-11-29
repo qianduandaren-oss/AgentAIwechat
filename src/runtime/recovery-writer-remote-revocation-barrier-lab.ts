@@ -142,6 +142,13 @@ export class SQLiteDay97ControllerLab extends Store {
 }
 type HeadRow={floor:number; digest:string; epoch:number};
 type ReceiptRow={payload:string};
+export interface Day100JournalEvent {
+  deploymentId:string; resourceId:string; journalId:string; ordinal:number;
+  kind:"EFFECT_COMMITTED"|"FENCE_INSTALLED"; eventId:string; bindingSha256:string; fence:number;
+}
+type JournalHead={journal_id:string;last_ordinal:number};
+type JournalRow={journal_id:string;ordinal:number;binding_sha256:string;fence:number};
+
 const writeBinding=(q:Day97OldWrite)=>JSON.stringify([q.deploymentId,q.resourceId,q.requestId,q.principal,q.fence,hash(q.command)]);
 /** A separate database simulates a remote domain. Old grants are pre-seeded synthetic data. */
 export class SQLiteDay97ResourceLab extends Store {
@@ -158,7 +165,69 @@ export class SQLiteDay97ResourceLab extends Store {
       PRIMARY KEY(deployment,resource,request_id));
       CREATE TABLE IF NOT EXISTS d97_effect(
       deployment TEXT,resource TEXT,request_id TEXT,binding TEXT NOT NULL,
-      PRIMARY KEY(deployment,resource,request_id));`);
+      PRIMARY KEY(deployment,resource,request_id));
+      CREATE TABLE IF NOT EXISTS d100_journal_head(
+        deployment TEXT NOT NULL,resource TEXT NOT NULL,journal_id TEXT NOT NULL,last_ordinal INTEGER NOT NULL,
+        PRIMARY KEY(deployment,resource),UNIQUE(journal_id));
+      CREATE TABLE IF NOT EXISTS d100_journal_event(
+        deployment TEXT NOT NULL,resource TEXT NOT NULL,journal_id TEXT NOT NULL,ordinal INTEGER NOT NULL,
+        kind TEXT NOT NULL,event_id TEXT NOT NULL,binding_sha256 TEXT NOT NULL,fence INTEGER NOT NULL,
+        PRIMARY KEY(deployment,resource,ordinal),UNIQUE(deployment,resource,kind,event_id));`);
+  }
+  /** Local consistency only. A complete database rollback can restore all these rows. */
+  private journalHead(d:string,r:string,extraDomainRows:number):JournalHead|null {
+    const h=this.db.prepare("SELECT journal_id,last_ordinal FROM d100_journal_head WHERE deployment=? AND resource=?")
+      .get(d,r) as JournalHead|undefined;
+    if(!h||!id(h.journal_id)||!Number.isSafeInteger(h.last_ordinal)||h.last_ordinal<0) return null;
+    const e=this.db.prepare("SELECT COUNT(*) AS n,COALESCE(MAX(ordinal),0) AS hi,COALESCE(MIN(ordinal),0) AS lo,COALESCE(SUM(CASE WHEN journal_id<>? THEN 1 ELSE 0 END),0) AS bad FROM d100_journal_event WHERE deployment=? AND resource=?")
+      .get(h.journal_id,d,r) as {n:number;hi:number;lo:number;bad:number};
+    const domain=this.db.prepare("SELECT (SELECT COUNT(*) FROM d97_effect WHERE deployment=? AND resource=?)+(SELECT COUNT(*) FROM d97_receipt WHERE deployment=? AND resource=?) AS n")
+      .get(d,r,d,r) as {n:number};
+    if(e.n!==h.last_ordinal||e.hi!==h.last_ordinal||e.lo!==(e.n?1:0)||e.bad!==0||
+       domain.n!==h.last_ordinal+extraDomainRows) return null;
+    return h;
+  }
+  // Only called within the existing resource transaction, after the domain insert.
+  private appendJournal(d:string,r:string,kind:Day100JournalEvent["kind"],eventId:string,bindingSha256:string,fence:number) {
+    const h=this.journalHead(d,r,1);
+    if(!h||!Number.isSafeInteger(h.last_ordinal+1)) throw new Error("journal_unavailable_or_inconsistent");
+    const n=h.last_ordinal+1;
+    this.db.prepare("INSERT INTO d100_journal_event VALUES(?,?,?,?,?,?,?,?)")
+      .run(d,r,h.journal_id,n,kind,eventId,bindingSha256,fence);
+    const changed=this.db.prepare("UPDATE d100_journal_head SET last_ordinal=? WHERE deployment=? AND resource=? AND journal_id=? AND last_ordinal=?")
+      .run(n,d,r,h.journal_id,h.last_ordinal);
+    if(changed.changes!==1&&changed.changes!==1n) throw new Error("journal_cas_conflict");
+  }
+  private journalEvent(d:string,r:string,kind:Day100JournalEvent["kind"],eventId:string,digest:string,fence:number):Day100JournalEvent|null {
+    const h=this.journalHead(d,r,0);
+    if(!h) return null;
+    const e=this.db.prepare("SELECT journal_id,ordinal,binding_sha256,fence FROM d100_journal_event WHERE deployment=? AND resource=? AND kind=? AND event_id=?")
+      .get(d,r,kind,eventId) as JournalRow|undefined;
+    if(!e||e.journal_id!==h.journal_id||!pos(e.ordinal)||e.ordinal>h.last_ordinal||e.binding_sha256!==digest||e.fence!==fence) return null;
+    return {deploymentId:d,resourceId:r,journalId:e.journal_id,ordinal:e.ordinal,kind,eventId,bindingSha256:digest,fence};
+  }
+  /** Internal lab lookup, not an authenticated receipt or public evidence read API. */
+  effectEvent(q:Day97OldWrite):Day100JournalEvent|null {
+    if(![q.deploymentId,q.resourceId,q.requestId,q.principal].every(id)||!pos(q.fence)||typeof q.command!=="string") return null;
+    return this.tx(()=>{
+      const binding=writeBinding(q);
+      const p=this.db.prepare("SELECT binding FROM d97_effect WHERE deployment=? AND resource=? AND request_id=?")
+        .get(q.deploymentId,q.resourceId,q.requestId) as {binding:string}|undefined;
+      return p?.binding===binding?this.journalEvent(q.deploymentId,q.resourceId,"EFFECT_COMMITTED",q.requestId,hash(binding),q.fence):null;
+    });
+  }
+  installEvent(c:Day97FenceCommand):Day100JournalEvent|null {
+    if(!valid(c)) return null;
+    return this.tx(()=>{
+      const p=this.db.prepare("SELECT payload FROM d97_receipt WHERE deployment=? AND resource=? AND command_id=?")
+        .get(c.deploymentId,c.resourceId,c.commandId) as ReceiptRow|undefined;
+      if(!p) return null;
+      try {
+        const a=JSON.parse(p.payload) as Day97FenceAck;
+        return same(a.command,c)&&a.installedFloor===c.floor?
+          this.journalEvent(c.deploymentId,c.resourceId,"FENCE_INSTALLED",c.commandId,c.commandSha256,c.floor):null;
+      } catch { return null; }
+    });
   }
   private headRow(d:string,r:string) {
     return this.db.prepare("SELECT floor,digest,epoch FROM d97_head WHERE deployment=? AND resource=?").get(d,r) as HeadRow|undefined;
@@ -169,6 +238,8 @@ export class SQLiteDay97ResourceLab extends Store {
       if(this.headRow(q.deploymentId,q.resourceId)) return result("resource_exists");
       this.db.prepare("INSERT INTO d97_head VALUES(?,?,?,?,?)").run(q.deploymentId,q.resourceId,q.fence,hash("fixture-old-head"),epoch);
       this.db.prepare("INSERT INTO d97_grant VALUES(?,?,?,?)").run(q.deploymentId,q.resourceId,q.requestId,writeBinding(q));
+      this.db.prepare("INSERT INTO d100_journal_head VALUES(?,?,lower(hex(randomblob(16))),0)")
+        .run(q.deploymentId,q.resourceId);
       return result("seeded");
     });
   }
@@ -194,6 +265,7 @@ export class SQLiteDay97ResourceLab extends Store {
         .run(c.floor,c.commandSha256,c.policyEpoch,c.deploymentId,c.resourceId);
       this.db.prepare("INSERT INTO d97_receipt VALUES(?,?,?,?)")
         .run(c.deploymentId,c.resourceId,c.commandId,JSON.stringify(ack));
+      this.appendJournal(c.deploymentId,c.resourceId,"FENCE_INSTALLED",c.commandId,c.commandSha256,c.floor);
       return {...result("installed_fixture"),ack};
     });
   }
@@ -210,6 +282,7 @@ export class SQLiteDay97ResourceLab extends Store {
       if(prior) return result(prior.binding===binding?"exact_effect_replay":"effect_conflict");
       if(this.headRow(q.deploymentId,q.resourceId)?.floor!==q.fence) return result("stale_fence");
       this.db.prepare("INSERT INTO d97_effect VALUES(?,?,?,?)").run(q.deploymentId,q.resourceId,q.requestId,binding);
+      this.appendJournal(q.deploymentId,q.resourceId,"EFFECT_COMMITTED",q.requestId,hash(binding),q.fence);
       return result("effect_committed_fixture");
     });
   }

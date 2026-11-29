@@ -387,3 +387,6 @@ jobs:
 
       - name: Day 99 evening historical evidence archive release diagnostics (isolated NO_GO)
         run: npm run test:recovery-writer-historical-evidence-archive-release-boundary
+
+      - name: Day 100 noon durable resource mutation journal (isolated NO_GO)
+        run: npm run test:recovery-writer-durable-resource-journal

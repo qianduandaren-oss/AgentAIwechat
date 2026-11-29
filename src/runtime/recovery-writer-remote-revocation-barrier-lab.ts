@@ -196,7 +196,7 @@ export class SQLiteDay97ResourceLab extends Store {
       .run(d,r,h.journal_id,n,kind,eventId,bindingSha256,fence);
     const changed=this.db.prepare("UPDATE d100_journal_head SET last_ordinal=? WHERE deployment=? AND resource=? AND journal_id=? AND last_ordinal=?")
       .run(n,d,r,h.journal_id,h.last_ordinal);
-    if(changed.changes!==1&&changed.changes!==1n) throw new Error("journal_cas_conflict");
+    if(Number(changed.changes)!==1) throw new Error("journal_cas_conflict");
   }
   private journalEvent(d:string,r:string,kind:Day100JournalEvent["kind"],eventId:string,digest:string,fence:number):Day100JournalEvent|null {
     const h=this.journalHead(d,r,0);

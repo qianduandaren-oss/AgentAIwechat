@@ -206,28 +206,36 @@ export class SQLiteDay97ResourceLab extends Store {
     if(!e||e.journal_id!==h.journal_id||!pos(e.ordinal)||e.ordinal>h.last_ordinal||e.binding_sha256!==digest||e.fence!==fence) return null;
     return {deploymentId:d,resourceId:r,journalId:e.journal_id,ordinal:e.ordinal,kind,eventId,bindingSha256:digest,fence};
   }
+  private readEffectEvent(q:Day97OldWrite):Day100JournalEvent|null {
+    if(![q.deploymentId,q.resourceId,q.requestId,q.principal].every(id)||!pos(q.fence)||typeof q.command!=="string") return null;
+    const binding=writeBinding(q);
+    const p=this.db.prepare("SELECT binding FROM d97_effect WHERE deployment=? AND resource=? AND request_id=?")
+      .get(q.deploymentId,q.resourceId,q.requestId) as {binding:string}|undefined;
+    return p?.binding===binding?this.journalEvent(q.deploymentId,q.resourceId,"EFFECT_COMMITTED",q.requestId,hash(binding),q.fence):null;
+  }
+  private readInstallEvent(c:Day97FenceCommand):Day100JournalEvent|null {
+    if(!valid(c)) return null;
+    const p=this.db.prepare("SELECT payload FROM d97_receipt WHERE deployment=? AND resource=? AND command_id=?")
+      .get(c.deploymentId,c.resourceId,c.commandId) as ReceiptRow|undefined;
+    if(!p) return null;
+    try {
+      const a=JSON.parse(p.payload) as Day97FenceAck;
+      return same(a.command,c)&&a.installedFloor===c.floor?
+        this.journalEvent(c.deploymentId,c.resourceId,"FENCE_INSTALLED",c.commandId,c.commandSha256,c.floor):null;
+    } catch { return null; }
+  }
   /** Internal lab lookup, not an authenticated receipt or public evidence read API. */
   effectEvent(q:Day97OldWrite):Day100JournalEvent|null {
-    if(![q.deploymentId,q.resourceId,q.requestId,q.principal].every(id)||!pos(q.fence)||typeof q.command!=="string") return null;
-    return this.tx(()=>{
-      const binding=writeBinding(q);
-      const p=this.db.prepare("SELECT binding FROM d97_effect WHERE deployment=? AND resource=? AND request_id=?")
-        .get(q.deploymentId,q.resourceId,q.requestId) as {binding:string}|undefined;
-      return p?.binding===binding?this.journalEvent(q.deploymentId,q.resourceId,"EFFECT_COMMITTED",q.requestId,hash(binding),q.fence):null;
-    });
+    return this.tx(()=>this.readEffectEvent(q));
   }
   installEvent(c:Day97FenceCommand):Day100JournalEvent|null {
-    if(!valid(c)) return null;
-    return this.tx(()=>{
-      const p=this.db.prepare("SELECT payload FROM d97_receipt WHERE deployment=? AND resource=? AND command_id=?")
-        .get(c.deploymentId,c.resourceId,c.commandId) as ReceiptRow|undefined;
-      if(!p) return null;
-      try {
-        const a=JSON.parse(p.payload) as Day97FenceAck;
-        return same(a.command,c)&&a.installedFloor===c.floor?
-          this.journalEvent(c.deploymentId,c.resourceId,"FENCE_INSTALLED",c.commandId,c.commandSha256,c.floor):null;
-      } catch { return null; }
-    });
+    return this.tx(()=>this.readInstallEvent(c));
+  }
+  /** Paired local snapshot; no cross-resource or cross-service snapshot guarantee. */
+  journalEvents(q:Day97OldWrite,c:Day97FenceCommand) {
+    if(q.deploymentId!==c.deploymentId||q.resourceId!==c.resourceId)
+      return {effect:null,install:null};
+    return this.tx(()=>({effect:this.readEffectEvent(q),install:this.readInstallEvent(c)}));
   }
   private headRow(d:string,r:string) {
     return this.db.prepare("SELECT floor,digest,epoch FROM d97_head WHERE deployment=? AND resource=?").get(d,r) as HeadRow|undefined;

@@ -390,3 +390,6 @@ jobs:
 
       - name: Day 100 noon durable resource mutation journal (isolated NO_GO)
         run: npm run test:recovery-writer-durable-resource-journal
+
+      - name: Day 100 evening durable journal reconciliation bridge (isolated NO_GO)
+        run: npm run test:recovery-writer-resource-journal-reconciliation

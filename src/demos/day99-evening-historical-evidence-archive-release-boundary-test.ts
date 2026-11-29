@@ -1,3 +1,4 @@
+import { observeDay100Journal } from "../runtime/recovery-writer-resource-journal-reconciliation.js";
 import { reviewDay99HistoricalEvidenceArchiveReleaseBoundary as review99, type Day99ArchiveRecord, type Day99ArchiveSnapshot } from "../runtime/recovery-writer-historical-evidence-archive-release-boundary.js";
 import { SQLiteDay99HistoricalEvidenceArchiveLab, type Day99ArchiveRequest, type Day99FrozenIntent } from "../runtime/recovery-writer-historical-evidence-archive-lab.js";
 import { DatabaseSync } from "node:sqlite";
@@ -281,6 +282,35 @@ try {
       assert.equal(resource.effectCount(d,"B"),1);
       const auditCount=inspect.prepare("SELECT COUNT(*) AS n FROM day99_lab_audit").get() as {n:number};
       assert.equal(auditCount.n,2);
+      // Day 100: exercise the SAME composed release boundary using persisted ordinals.
+      const mapped:Day99FrozenIntent={...frozen,originalActor:old("B").principal,
+        intent:{...intent,commandId:old("B").requestId}};
+      const observed=observeDay100Journal("isolated_lab",resource,mapped,old("B"),commands[1]);
+      assert.ok(observed.row);
+      const actualRow=observed.row;
+      const actual=actualRow.observations[0];
+      assert.ok(actual.kind==="applied");
+      assert.equal(actual.commitOrdinal,1);
+      assert.equal(actualRow.install!.installOrdinal,2);
+      const journalPath=join(dir,"journal-archive.sqlite");
+      const journalArchive=new SQLiteDay99HistoricalEvidenceArchiveLab(journalPath);
+      const journalInspect=new DatabaseSync(journalPath);
+      try {
+        journalArchive.seedFrozen(mapped);
+        assert.equal(journalArchive.setGrant("t","run",mapped.intent.effectId,"reconciler-B",0,true),true);
+        assert.equal(journalArchive.archive("reconciler-B",{...q,observation:actual}).status,"candidate_archived");
+        const journalSnapshot:Day99ArchiveSnapshot={tenantId:"t",runId:"run",frozen:[mapped],
+          records:journalInspect.prepare(`SELECT tenant AS tenantId,run AS runId,effect AS effectId,
+          provider AS providerId,evidence_id AS evidenceId,archive_id AS archiveId,
+          original_actor AS originalActor,archived_by AS archivedBy,revision,
+          canonical_json AS canonicalJson,digest,source FROM day99_lab_evidence`).all() as unknown as Day99ArchiveRecord[]};
+        const reviewed=await run(journalSnapshot,[actualRow]);
+        assert.equal(reviewed.historicalApplied,1);
+        assert.equal(reviewed.archiveReason,"fixture_archive_matches_not_authority");
+        assert.equal(reviewed.missingTerminalCandidates,0);
+        assert.equal(reviewed.unexpectedArchiveCandidates,0);
+        assert.equal(resource.effectCount(d,"B"),1);
+      } finally {journalInspect.close();journalArchive.close();}
       console.log("Day 99 evening: candidate archive diagnostics retain HOLD (NO_GO)");
     } finally {inspect.close();archive.close();}
   } finally {controller.close();resource.close();}

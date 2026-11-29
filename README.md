@@ -1491,3 +1491,7 @@ Current scoped archive grant, frozen historical attribution, candidate evidence 
 ### Day 100 noon — Durable resource journal (isolated NO_GO)
 
 Day 97 resource mutations and journal events share one SQLite transaction. Bound event lookups preserve original ordinals across replays and restarts; legacy rows without journal coverage remain unresolved. Run `npm run test:recovery-writer-durable-resource-journal`. See [lab notes](docs/day100-noon-durable-resource-journal.md). No production authority.
+
+### Day 100 evening — Journal-backed candidate reconciliation (isolated NO_GO)
+
+`observeDay100Journal()` uses a paired local transaction and explicit frozen fixture mapping; missing events remain unresolved, never final absence. Day 99 integration additionally exercises persisted ordinals. Run `npm run test:recovery-writer-resource-journal-reconciliation` and `npm run test:recovery-writer-historical-evidence-archive-release-boundary`. See [integration notes](docs/day100-evening-resource-journal-reconciliation.md).

@@ -48,7 +48,7 @@ try {
   assert.equal(b.write(old("A"),"isolated_lab").status,"stale_fence");
   assert.equal(b.effectEvent(old("A")),null);
   assert.equal(a.installEvent(ca)!.ordinal,1);
-  assert.notEqual(a.installEvent(ca)!.journalId,effect.journalId);
+  assert.ok(a.installEvent(ca)!.journalId!==effect.journalId);
   assert.equal(b.write(old("B"),"production_release").publishAuthorized,false);
   b.close(); b=new SQLiteDay97ResourceLab(rp);
   assert.deepEqual(b.effectEvent(old("B")),effect);

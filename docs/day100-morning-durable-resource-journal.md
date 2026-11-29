@@ -1,0 +1,19 @@
+# Day 100 morning — Durable resource journal (2026-11-29)
+
+## Existing boundaries
+Day 97 SQLiteDay97ResourceLab already serializes install/write and replay in resource-local BEGIN IMMEDIATE transactions, with d97_head, d97_receipt, d97_grant and d97_effect. Day 98 classifyDay98InflightEffect compares commitOrdinal with installOrdinal only within the same journalId and scope; current ordinals are synthetic. Day 99 archive and release diagnostics remain candidate-only. Latest pre-course main 365dfef817c208e36e8fccd14cb7db8d2c3e62dc: workflow run 46133291677 runtime-tests completed successfully, including Build and Day 98/99 tests.
+
+## Journal contract for noon
+- Extend the existing Day 97 resource lab, not the controller; use the same connection and transaction. Preserve existing callers and status contracts. No production API or external side effects.
+- Durable stream keyed by (deploymentId, resourceId), with immutable random journalId generated once at initialization and a monotonic lastOrdinal. Not keyed by release or attempt. Distinguish journal ordinal from fence and policy epoch.
+- Each successful new install or new simulated effect appends exactly one typed event, atomically with domain changes. Events bind stream, journalId, ordinal, event kind, command/request ID and digest, fence or installed floor; install also binds full barrier command. Event identity unique by stream + kind + command/request ID. Use canonical fixed-order encoding for digest; write binding must reuse existing domain binding. Check safe integer bounds; fail closed on inconsistency or overflow.
+- Advance ordinal and persist event in the same transaction, never in a second connection/transaction. A rejection or exact replay creates no new mutation event; replay returns the original event/receipt only where existing fixture binding permits. Journal is mutation order, not request/access audit. Do not give a rejected retry a final-not-applied interpretation.
+- Existing nonempty legacy resource DB without journal coverage: fail closed for order evidence, do not fabricate historical order by timestamp, rowid or migration order. Start with fresh temporary files for lab. No auto reset of a missing stream, and no production migration.
+- Read original event by scope and stable command/request ID, not latest stream head. Missing or inconsistent evidence stays unresolved. Two matching durable ordinals may supply candidate order to the existing Day 98 classifier only after verifying full identity/binding. Day 97 old-write fixture does not encode all Day 98 provider metadata; use explicit frozen fixture mapping, not inference from counters. Never turn raw rows into authenticated provider evidence.
+- No journal authentication, independent rollback anchor or real remote effects. journalId and local sequence can both roll back with the database. Read-only diagnostics do not modify ledger, authority, or dispatch; publishAuthorized=false and automaticResend=false.
+
+## Proposed tests
+Fresh resource B: seed fence 41; write old request => ordinal 1; install floor 42 => ordinal 2; exact replays preserve ordinal and event count; stale first write on another resource rejected without event. Use separate connections to the same resource DB; restart and query stable journalId/ordinals. Inject failure after journal append or at append; ensure domain row, journal entry and head all roll back. Check independent streams, next attempt continuing same stream, legacy database lacking events, malformed/mismatched lookup and production intent. Evening: feed persisted fixture event order to Day 98 classifier and Day 99 diagnostic without raising trust or clearing existing production blockers.
+
+## Limits
+A resource journal is not SQLite WAL, a distributed total order, a proof of absence, or external anti-rollback protection. A successful prior simulated mutation is not undone by installing a fence. Production remains NO_GO.

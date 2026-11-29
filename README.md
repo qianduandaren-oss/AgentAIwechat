@@ -1487,3 +1487,7 @@ Current scoped archive grant, frozen historical attribution, candidate evidence 
 ### Day 99 evening — Historical evidence archive diagnostics (isolated NO_GO)
 
 `reviewDay99HistoricalEvidenceArchiveReleaseBoundary()` composes Day 98 and compares internal candidate archive snapshots with frozen intents and terminal observations. It detects coverage mismatches, digest/encoding conflicts and distinct terminal candidates without exposing a production read API or granting dispatch authority. See [integration notes](docs/day99-evening-historical-evidence-archive-release-boundary.md). Run `npm run test:recovery-writer-historical-evidence-archive-release-boundary`.
+
+### Day 100 noon — Durable resource journal (isolated NO_GO)
+
+Day 97 resource mutations and journal events share one SQLite transaction. Bound event lookups preserve original ordinals across replays and restarts; legacy rows without journal coverage remain unresolved. Run `npm run test:recovery-writer-durable-resource-journal`. See [lab notes](docs/day100-noon-durable-resource-journal.md). No production authority.

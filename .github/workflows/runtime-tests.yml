@@ -393,3 +393,6 @@ jobs:
 
       - name: Day 100 evening durable journal reconciliation bridge (isolated NO_GO)
         run: npm run test:recovery-writer-resource-journal-reconciliation
+
+      - name: Day 101 noon signed Provider receipt and independent anchor (isolated NO_GO)
+        run: npm run test:recovery-writer-provider-receipt-contract

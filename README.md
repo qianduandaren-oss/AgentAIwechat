@@ -1495,3 +1495,8 @@ Day 97 resource mutations and journal events share one SQLite transaction. Bound
 ### Day 100 evening — Journal-backed candidate reconciliation (isolated NO_GO)
 
 `observeDay100Journal()` uses a paired local transaction and explicit frozen fixture mapping; missing events remain unresolved, never final absence. Day 99 integration additionally exercises persisted ordinals. Run `npm run test:recovery-writer-resource-journal-reconciliation` and `npm run test:recovery-writer-historical-evidence-archive-release-boundary`. See [integration notes](docs/day100-evening-resource-journal-reconciliation.md).
+
+### Day 101 noon — signed Provider receipt (isolated NO_GO)
+
+- [Contract and limits](docs/day101-noon-provider-receipt-contract.md)
+- `npm run test:recovery-writer-provider-receipt-contract`

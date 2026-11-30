@@ -1,3 +1,5 @@
+import { reviewDay101ProviderReleaseBoundary as review101 } from "../runtime/recovery-writer-provider-receipt-release-boundary.js";
+import { DAY101_DOMAIN, day101EventDigest, encodeDay101Receipt, type Day101Input, type Day101Payload, type Day101Policy, type Day101Request } from "../runtime/recovery-writer-provider-receipt-contract.js";
 import { observeDay100Journal } from "../runtime/recovery-writer-resource-journal-reconciliation.js";
 import { reviewDay99HistoricalEvidenceArchiveReleaseBoundary as review99, type Day99ArchiveRecord, type Day99ArchiveSnapshot } from "../runtime/recovery-writer-historical-evidence-archive-release-boundary.js";
 import { SQLiteDay99HistoricalEvidenceArchiveLab, type Day99ArchiveRequest, type Day99FrozenIntent } from "../runtime/recovery-writer-historical-evidence-archive-lab.js";
@@ -310,6 +312,52 @@ try {
         assert.equal(reviewed.missingTerminalCandidates,0);
         assert.equal(reviewed.unexpectedArchiveCandidates,0);
         assert.equal(resource.effectCount(d,"B"),1);
+        // Day 101: sign the exact local candidate identity in an isolated fixture.
+        const providerHead={journalId:actual.journalId!,ordinal:2,digest:hash("synthetic-head")};
+        const makePayload=(req:Day101Request):Day101Payload=>({domain:DAY101_DOMAIN,
+          frozen:req.frozen,keyId:"provider-key",challenge:req.challenge,issuedAt:now,expiresAt:now+30000,
+          receiptId:actual.receiptId,result:{kind:"applied",commitOrdinal:actual.commitOrdinal!},head:providerHead});
+        const providerPolicy:Day101Policy={tenantId:"t",providerId:"video",deploymentId:d,resourceId:"B",
+          keyId:"provider-key",revision:1,active:true,publicKeyPem,spkiSha256,minimum:providerHead,
+          membership:{head:providerHead,eventDigest:day101EventDigest(makePayload({frozen:mapped,challenge:"unused",requestedAt:now}))}};
+        const providerSign=(p:Day101Payload)=>({payload:p,signatureBase64:btoa(String.fromCharCode(...sign(null,
+          encodeDay101Receipt(p),keys.privateKey)))});
+        let providerReads=0;
+        const provider:Day101Input={mode:"isolated_lab",frozen:mapped,now:()=>now,
+          readPolicy:async()=>providerPolicy,query:async req=>{providerReads++;return providerSign(makePayload(req));}};
+        const check101=async(ps:readonly Day101Input[]|undefined=[provider],s=journalSnapshot)=>{
+          const v=await review101(base,all,[actualRow],s,ps);
+          assert.equal(v.action,"hold");assert.equal(v.publishAuthorized,false);assert.equal(v.automaticResend,false);
+          assert.equal(v.providerObservationTrusted,false);assert.equal(v.authenticatedEvidenceCount,0);
+          assert.ok(v.blockers.includes("inflight_provider_receipts_unverified"));
+          assert.ok(v.blockers.includes("archive_candidate_provenance_unverified"));
+          return v;
+        };
+        const good=await check101();
+        assert.equal(good.providerCandidateMatches,1);
+        assert.equal(good.providerReason,"fixture_provider_candidates_match_not_authority");
+        assert.equal(good.historicalApplied,1);
+        assert.equal((await check101([])).providerReason,"provider_query_coverage_mismatch");
+        assert.equal((await check101([{...provider,frozen:{...mapped,originalActor:"other"}}])).providerReason,"provider_query_binding_conflict");
+        assert.equal((await check101([provider],{...journalSnapshot,records:[]})).providerReason,"provider_archive_comparison_unavailable");
+        const low=await check101([{...provider,query:async req=>providerSign({...makePayload(req),head:{...providerHead,ordinal:1}})}]);
+        assert.equal(low.providerChecks[0].signatureVerified,true);
+        assert.equal(low.providerChecks[0].reason,"head_rollback_suspect");
+        assert.ok(low.blockers.includes("provider:head_rollback_suspect"));
+        const changed=(req:Day101Request):Day101Payload=>({...makePayload(req),receiptId:"different-receipt"});
+        const otherPolicy={...providerPolicy,membership:{head:providerHead,eventDigest:day101EventDigest(changed({frozen:mapped,challenge:"unused",requestedAt:now}))}};
+        const mismatch=await check101([{...provider,readPolicy:async()=>otherPolicy,query:async req=>providerSign(changed(req))}]);
+        assert.equal(mismatch.providerChecks[0].signatureVerified,true);
+        assert.equal(mismatch.providerChecks[0].reason,"provider_local_event_conflict");
+        assert.equal(mismatch.providerCandidateMatches,0);
+        const beforeProvider=providerReads;
+        const forbiddenProviders=new Proxy([provider],{get(){throw Error("production provider read");}});
+        const prod101=await review101({...base,intent:"production_release"},all,[actualRow],journalSnapshot,forbiddenProviders);
+        assert.equal(prod101.providerReason,"provider_receipt_not_evaluated");
+        assert.equal(prod101.publishAuthorized,false);
+        assert.equal(providerReads,beforeProvider);
+        assert.equal(resource.effectCount(d,"B"),1);
+        assert.equal(journalSnapshot.records.length,1);
       } finally {journalInspect.close();journalArchive.close();}
       console.log("Day 99 evening: candidate archive diagnostics retain HOLD (NO_GO)");
     } finally {inspect.close();archive.close();}

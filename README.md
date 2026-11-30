@@ -1500,3 +1500,7 @@ Day 97 resource mutations and journal events share one SQLite transaction. Bound
 
 - [Contract and limits](docs/day101-noon-provider-receipt-contract.md)
 - `npm run test:recovery-writer-provider-receipt-contract`
+
+### Day 101 evening — Provider receipt / journal / archive comparison (isolated NO_GO)
+
+`reviewDay101ProviderReleaseBoundary()` compares a verified-in-fixture event digest with the local candidate and retains all prior release blockers. Run the Day 101 receipt contract and Day 99 archive release boundary integration tests. See [integration notes](docs/day101-evening-provider-receipt-release-boundary.md).

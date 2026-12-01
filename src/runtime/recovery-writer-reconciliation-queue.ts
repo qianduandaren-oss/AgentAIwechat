@@ -25,7 +25,7 @@ const result=(status:string,lease?:Day102Lease)=>({status,...(lease?{lease}:{}),
 const knownReasons=new Set(["signed_unknown","receipt_missing","query_timeout",
   "signature_invalid","receipt_binding_mismatch","head_rollback_suspect","head_fork_suspect",
   "head_continuity_unproven","event_inclusion_unproven","anchor_missing_or_invalid",
-  "policy_changed","policy_scope_or_key_denied","provider_local_event_conflict",
+  "policy_changed","policy_scope_or_key_denied","provider_local_event_conflict","provider_cross_comparison_unavailable",
   "fixture_signature_anchor_membership_match_not_authority"]);
 const retryReasons=new Set(["signed_unknown","receipt_missing","query_timeout"]);
 export class SQLiteDay102ReconciliationQueueLab {

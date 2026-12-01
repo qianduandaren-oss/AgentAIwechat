@@ -1,3 +1,5 @@
+import { reviewDay102QueueReleaseBoundary as review102, Day102QueryTimeout } from "../runtime/recovery-writer-reconciliation-queue-release-boundary.js";
+import { SQLiteDay102ReconciliationQueueLab as Queue102 } from "../runtime/recovery-writer-reconciliation-queue.js";
 import { reviewDay101ProviderReleaseBoundary as review101 } from "../runtime/recovery-writer-provider-receipt-release-boundary.js";
 import { DAY101_DOMAIN, day101EventDigest, encodeDay101Receipt, type Day101Input, type Day101Payload, type Day101Policy, type Day101Request } from "../runtime/recovery-writer-provider-receipt-contract.js";
 import { observeDay100Journal } from "../runtime/recovery-writer-resource-journal-reconciliation.js";
@@ -350,6 +352,104 @@ try {
         assert.equal(mismatch.providerChecks[0].signatureVerified,true);
         assert.equal(mismatch.providerChecks[0].reason,"provider_local_event_conflict");
         assert.equal(mismatch.providerCandidateMatches,0);
+        // Day 102: exercise real leased queries using the same durable Journal/archive fixture.
+        const actor102={principal:"reconciler-B",revision:1};
+        const scope102={tenantId:mapped.tenantId,runId:mapped.runId,effectId:mapped.intent.effectId};
+        let clock102=now;
+        const queueCase=async(label:string,fn:(queue:Queue102)=>Promise<void>,grant=true)=>{
+          const queue=new Queue102(join(dir,"queue-"+label+".sqlite"),()=>clock102,()=>0);
+          try{
+            assert.equal(queue.enqueue("isolated_lab",mapped).status,"enqueued");
+            if(grant)assert.equal(queue.setGrant("isolated_lab",scope102,actor102.principal,0,true),true);
+            await fn(queue);
+          }finally{queue.close();}
+        };
+        const run102=(queue:Queue102,p:Day101Input=provider,s:Day99ArchiveSnapshot=journalSnapshot)=>
+          review102(base,all,[actualRow],s,[mapped],[{provider:p,actor:actor102}],queue);
+        await queueCase("match",async queue=>{
+          const before=providerReads;
+          const v=await run102(queue);
+          assert.equal(providerReads,before+1); // not twice for worker and release boundary
+          assert.equal(v.providerCandidateMatches,1);
+          assert.equal(v.queueChecks[0].completion,"candidate_recorded");
+          assert.equal(v.queueObservationTrusted,false);
+          assert.equal(v.publishAuthorized,false);
+          assert.equal(v.automaticResend,false);
+          assert.ok(v.blockers.includes("archive_candidate_provenance_unverified"));
+          const again=await run102(queue);
+          assert.equal(again.queueChecks[0].claim,"not_eligible");
+          assert.equal(providerReads,before+1);
+        });
+        await queueCase("coverage",async queue=>{
+          const before=providerReads;
+          const v=await review102(base,all,[actualRow],journalSnapshot,[mapped],[],queue);
+          assert.equal(v.queueReason,"queue_inventory_coverage_or_binding_conflict");
+          const bad=await review102(base,all,[actualRow],journalSnapshot,[mapped],
+            [{provider:{...provider,frozen:{...mapped,originalActor:"wrong"}},actor:actor102}],queue);
+          assert.equal(bad.queueReason,"queue_inventory_coverage_or_binding_conflict");
+          assert.equal(providerReads,before);
+          assert.equal((await run102(queue)).queueChecks[0].completion,"candidate_recorded");
+        });
+        await queueCase("unknown",async queue=>{
+          let count=0;
+          const unknown:Day101Input={...provider,query:async req=>{
+            count++;return providerSign({...makePayload(req),result:{kind:"unknown"}});
+          }};
+          const absent={...journalSnapshot,records:[]};
+          const v=await run102(queue,unknown,absent);
+          assert.equal(v.providerReason,"provider_archive_comparison_unavailable");
+          assert.equal(v.queueChecks[0].completion,"retry_wait");
+          assert.equal(v.queueChecks[0].diagnostic,"signed_unknown");
+          assert.equal((await run102(queue,unknown,absent)).queueChecks[0].claim,"not_eligible");
+          assert.equal(count,1);
+          clock102+=2000;
+          assert.equal((await run102(queue,unknown,absent)).queueChecks[0].completion,"retry_wait");
+          clock102+=4000;
+          assert.equal((await run102(queue,unknown,absent)).queueChecks[0].completion,"manual_review");
+          assert.equal(count,3);
+        });
+        await queueCase("timeout",async queue=>{
+          const v=await run102(queue,{...provider,query:async()=>{throw new Day102QueryTimeout();}});
+          assert.equal(v.queueChecks[0].diagnostic,"query_timeout");
+          assert.equal(v.queueChecks[0].completion,"retry_wait");
+        });
+        await queueCase("conflict",async queue=>{
+          const v=await run102(queue,{...provider,readPolicy:async()=>otherPolicy,
+            query:async req=>providerSign(changed(req))});
+          assert.equal(v.queueChecks[0].diagnostic,"provider_local_event_conflict");
+          assert.equal(v.queueChecks[0].completion,"manual_review");
+        });
+        await queueCase("denied",async queue=>{
+          const before=providerReads;
+          const v=await run102(queue);
+          assert.equal(v.queueChecks[0].claim,"permission_denied");
+          assert.equal(providerReads,before);
+        },false);
+        await queueCase("revoked-before-query",async queue=>{
+          const before=providerReads;
+          const v=await run102(queue,{...provider,readPolicy:async()=>{
+            queue.setGrant("isolated_lab",scope102,actor102.principal,1,false);
+            return providerPolicy;
+          }});
+          assert.equal(v.queueChecks[0].diagnostic,"queue_lease_lost_before_query");
+          assert.equal(v.queueChecks[0].completion,"permission_denied");
+          assert.equal(providerReads,before);
+        });
+        await queueCase("expired",async queue=>{
+          const v=await run102(queue,{...provider,query:async req=>{
+            clock102+=30000;return providerSign(makePayload(req));
+          }});
+          assert.equal(v.queueChecks[0].completion,"stale_lease");
+          assert.equal(v.publishAuthorized,false);
+        });
+        const forbidden102=new Proxy({} as Queue102,{get(){throw Error("production queue read");}});
+        const before102=providerReads;
+        const prod102=await review102({...base,intent:"production_release"},all,[actualRow],journalSnapshot,
+          new Proxy([mapped],{get(){throw Error("production inventory read");}}),
+          new Proxy([{provider,actor:actor102}],{get(){throw Error("production work read");}}),forbidden102);
+        assert.equal(prod102.queueReason,"queue_not_evaluated");
+        assert.equal(prod102.publishAuthorized,false);
+        assert.equal(providerReads,before102);
         const beforeProvider=providerReads;
         const forbiddenProviders=new Proxy([provider],{get(){throw Error("production provider read");}});
         const prod101=await review101({...base,intent:"production_release"},all,[actualRow],journalSnapshot,forbiddenProviders);

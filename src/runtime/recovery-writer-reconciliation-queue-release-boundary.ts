@@ -87,8 +87,10 @@ export async function reviewDay102QueueReleaseBoundary(input:Day95LifecycleRelea
     const compared=prior.providerChecks.find(x=>x.effectId===c.check.effectId);
     let reason=c.review.reason;
     if(compared&&!compared.matches)reason=compared.reason;
-    // A cross-match maps to the noon candidate reason; unavailable archive is still a blocker.
+    // A signature-only match cannot complete a task whose cross-comparison was skipped.
     if(compared?.matches)reason="fixture_signature_anchor_membership_match_not_authority";
+    else if(!compared&&reason==="fixture_signature_anchor_membership_match_not_authority")
+      reason="provider_cross_comparison_unavailable";
     c.check.diagnostic=reason;
     try{c.check.completion=queue.complete("isolated_lab",c.lease,reason).status;}
     catch{c.check.completion="completion_failed";}

@@ -1,7 +1,7 @@
 /** Day 101 evening: compare authenticated-in-fixture event identity, never grant authority. */
 import { reviewDay99HistoricalEvidenceArchiveReleaseBoundary, type Day99ArchiveSnapshot } from "./recovery-writer-historical-evidence-archive-release-boundary.js";
 import { day99CanonicalIntent, type Day99FrozenIntent } from "./recovery-writer-historical-evidence-archive-lab.js";
-import { day101EventDigest, reviewDay101ProviderReceipt, type Day101Input } from "./recovery-writer-provider-receipt-contract.js";
+import { day101EventDigest, reviewDay101ProviderReceipt, type Day101Input, type Day101Review } from "./recovery-writer-provider-receipt-contract.js";
 import type { Day98InflightRow } from "./recovery-writer-inflight-effect-reconciliation.js";
 import type { Day95LifecycleReleaseInput } from "./recovery-writer-audit-gateway-lifecycle-release-boundary.js";
 import type { Day97BarrierObservation } from "./recovery-writer-remote-revocation-release-boundary.js";
@@ -14,7 +14,8 @@ const report=(providerReason:string,providerChecks:Check[]=[])=>
 type Prior=Awaited<ReturnType<typeof reviewDay99HistoricalEvidenceArchiveReleaseBoundary>>;
 
 async function compare(prior:Prior,rows?:readonly Day98InflightRow[],archive?:Day99ArchiveSnapshot,
-  providers?:readonly Day101Input[]){
+  providers?:readonly Day101Input[],
+  readReview:(p:Day101Input)=>Promise<Day101Review>=reviewDay101ProviderReceipt){
   if(prior.inflightReason!=="fixture_inventory_classified_not_authority"||!rows?.length)
     return report("provider_inventory_unavailable");
   if(prior.archiveReason!=="fixture_archive_matches_not_authority"||!archive)
@@ -33,7 +34,7 @@ async function compare(prior:Prior,rows?:readonly Day98InflightRow[],archive?:Da
   for(const row of rows){
     const id=row.intent.effectId, f=frozen.get(id), p=inputs.get(id);
     if(!f||!p)return report("provider_query_coverage_mismatch",checks);
-    const v=await reviewDay101ProviderReceipt(p);
+    const v=await readReview(p);
     let reason=v.reason, matches=false;
     if(v.matchedEventDigest&&v.matchedHead){
       const o=row.observations[0];
@@ -55,7 +56,9 @@ async function compare(prior:Prior,rows?:readonly Day98InflightRow[],archive?:Da
 
 export async function reviewDay101ProviderReleaseBoundary(
   input:Day95LifecycleReleaseInput,barrier?:Day97BarrierObservation,rows?:readonly Day98InflightRow[],
-  archive?:Day99ArchiveSnapshot,providers?:readonly Day101Input[],atomic?:Day96LabObservation){
+  archive?:Day99ArchiveSnapshot,providers?:readonly Day101Input[],atomic?:Day96LabObservation,
+  labReviews?:ReadonlyMap<string,Day101Review>){
+  // Optional labReviews contains only in-process fixture diagnostics; no live Provider fallback.
   // Freeze the candidate data before awaits; not a cross-system atomic snapshot.
   let frozenRows:readonly Day98InflightRow[]|undefined, frozenArchive:Day99ArchiveSnapshot|undefined;
   let snapshotFailed=false;
@@ -68,7 +71,9 @@ export async function reviewDay101ProviderReleaseBoundary(
   const prior=await reviewDay99HistoricalEvidenceArchiveReleaseBoundary(input,barrier,frozenRows,frozenArchive,atomic);
   let p=report("provider_receipt_not_evaluated");
   if(input?.intent==="isolated_review"){
-    try {p=snapshotFailed?report("provider_snapshot_failed"):await compare(prior,frozenRows,frozenArchive,providers);}
+    try {p=snapshotFailed?report("provider_snapshot_failed"):await compare(prior,frozenRows,frozenArchive,providers,labReviews===undefined?reviewDay101ProviderReceipt:
+      async p=>labReviews.get(frozenKey(p.frozen))??{reason:"queued_review_unavailable",signatureVerified:false,
+        observationTrusted:false,automaticResend:false,publishAuthorized:false});}
     catch {p=report("provider_comparison_failed");}
   }
   return {...prior,...p,providerObservationTrusted:false as const,automaticResend:false as const,

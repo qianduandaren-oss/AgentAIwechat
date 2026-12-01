@@ -1504,3 +1504,7 @@ Day 97 resource mutations and journal events share one SQLite transaction. Bound
 ### Day 101 evening — Provider receipt / journal / archive comparison (isolated NO_GO)
 
 `reviewDay101ProviderReleaseBoundary()` compares a verified-in-fixture event digest with the local candidate and retains all prior release blockers. Run the Day 101 receipt contract and Day 99 archive release boundary integration tests. See [integration notes](docs/day101-evening-provider-receipt-release-boundary.md).
+
+### Day 102 noon — Durable query-only reconciliation queue (isolated NO_GO)
+
+`SQLiteDay102ReconciliationQueueLab` provides per-effect frozen binding, scoped grant CAS, leased query attempts, bounded retry and manual review. Run `npm run test:recovery-writer-reconciliation-queue`. See [lab notes](docs/day102-noon-reconciliation-queue.md). No Provider execution or production authority.

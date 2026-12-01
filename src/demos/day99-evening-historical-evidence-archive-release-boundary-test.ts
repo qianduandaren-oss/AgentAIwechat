@@ -390,6 +390,16 @@ try {
           assert.equal(providerReads,before);
           assert.equal((await run102(queue)).queueChecks[0].completion,"candidate_recorded");
         });
+        await queueCase("signed-match-without-archive",async queue=>{
+          const before=providerReads;
+          const v=await run102(queue,provider,{...journalSnapshot,records:[]});
+          assert.equal(providerReads,before+1);
+          assert.equal(v.providerReason,"provider_archive_comparison_unavailable");
+          assert.equal(v.providerCandidateMatches,0);
+          assert.equal(v.queueChecks[0].diagnostic,"provider_cross_comparison_unavailable");
+          assert.equal(v.queueChecks[0].completion,"manual_review");
+          assert.equal(v.publishAuthorized,false);
+        });
         await queueCase("unknown",async queue=>{
           let count=0;
           const unknown:Day101Input={...provider,query:async req=>{

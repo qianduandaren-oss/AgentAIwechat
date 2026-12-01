@@ -121,6 +121,17 @@ export class SQLiteDay102ReconciliationQueueLab {
       .run(state,next,now,reason,...scopeArgs(s));
     this.audit(s,row.epoch,actor,now,state,reason);
   }
+  /** Advisory local pre-query check; cannot fence a remote service across the network. */
+  checkLease(mode:Mode,lease:Day102Lease):boolean{
+    if(mode!=="isolated_lab"||!validScope(lease)||!validActor(lease)||!num(lease.epoch)||!num(lease.until))return false;
+    return this.tx(()=>{
+      if(!this.authorized(lease,lease))return false;
+      const row=this.row(lease),now=this.now();
+      return !!row&&row.state==="leased"&&row.owner===lease.principal&&
+        row.grant_revision===lease.revision&&row.epoch===lease.epoch&&row.lease_until===lease.until&&
+        now>=row.last_at&&now<lease.until;
+    });
+  }
   /** Reason is an internal fixture diagnostic, not an authenticated Provider result. */
   complete(mode:Mode,lease:Day102Lease,reason:string){
     if(mode!=="isolated_lab")return result("queue_not_evaluated");

@@ -396,3 +396,6 @@ jobs:
 
       - name: Day 101 noon signed Provider receipt and independent anchor (isolated NO_GO)
         run: npm run test:recovery-writer-provider-receipt-contract
+
+      - name: Day 102 noon durable query-only reconciliation queue (isolated NO_GO)
+        run: npm run test:recovery-writer-reconciliation-queue

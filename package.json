@@ -149,7 +149,8 @@
     "test:recovery-writer-durable-resource-journal": "npm run build && node dist/demos/day100-noon-durable-resource-journal-test.js",
     "test:recovery-writer-resource-journal-reconciliation": "npm run build && node dist/demos/day100-evening-resource-journal-reconciliation-test.js",
     "test:recovery-writer-provider-receipt-contract": "npm run build && node dist/demos/day101-noon-provider-receipt-contract-test.js",
-    "test:recovery-writer-reconciliation-queue": "npm run build && node dist/demos/day102-noon-reconciliation-queue-test.js"
+    "test:recovery-writer-reconciliation-queue": "npm run build && node dist/demos/day102-noon-reconciliation-queue-test.js",
+    "test:recovery-writer-reconciliation-observability": "npm run build && node dist/demos/day103-noon-reconciliation-observability-test.js"
   },
   "devDependencies": {
     "typescript": "^5.8.3"

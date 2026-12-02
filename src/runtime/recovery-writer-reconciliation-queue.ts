@@ -3,6 +3,8 @@ import { DatabaseSync } from "node:sqlite";
 import { classifyDay98InflightEffect } from "./recovery-writer-inflight-effect-reconciliation.js";
 import { day99CanonicalIntent, type Day99FrozenIntent } from "./recovery-writer-historical-evidence-archive-lab.js";
 
+import {day103Unavailable,projectDay103Metrics,type Day103Row,type Day103Audit} from "./recovery-writer-reconciliation-observability.js";
+
 type Mode="isolated_lab"|"production_release";
 type State="pending"|"leased"|"retry_wait"|"manual_review"|"candidate_recorded";
 type Scope={tenantId:string;runId:string;effectId:string};
@@ -61,6 +63,33 @@ export class SQLiteDay102ReconciliationQueueLab {
   private audit(s:Scope,epoch:number,actor:string,at:number,event:string,reason:string){
     this.db.prepare("INSERT INTO d102_queue_audit(tenant,run,effect,epoch,actor,at,event,reason) VALUES(?,?,?,?,?,?,?,?)")
       .run(...scopeArgs(s),epoch,actor,at,event,reason);
+  }
+  /** Trusted control-plane scoped, SELECT-only diagnostic. Not a public read API. */
+  observe(mode:Mode,scope:{tenantId:string;runId:string},expected:readonly Day99FrozenIntent[],
+    start:number,end:number){
+    if(mode!=="isolated_lab")return day103Unavailable("metrics_not_evaluated");
+    let opened=false;
+    try{
+      if(!scope||!id(scope.tenantId)||!id(scope.runId))return day103Unavailable("invalid_scope");
+      const inventory=new Map<string,string>();
+      for(const f of expected){
+        if(!validFrozen(f)||f.tenantId!==scope.tenantId||f.runId!==scope.runId||
+          inventory.has(f.intent.effectId))return day103Unavailable("invalid_inventory");
+        inventory.set(f.intent.effectId,binding(f));
+      }
+      this.db.exec("BEGIN");opened=true;
+      const now=this.now();
+      const rows=this.db.prepare("SELECT effect,binding,state,attempts,epoch,next_at,owner,grant_revision,lease_until,last_at,last_reason FROM d102_queue WHERE tenant=? AND run=?")
+        .all(scope.tenantId,scope.runId) as unknown as Day103Row[];
+      const audit=this.db.prepare("SELECT seq,effect,epoch,actor,at,event,reason FROM d102_queue_audit WHERE tenant=? AND run=? ORDER BY seq")
+        .all(scope.tenantId,scope.runId) as unknown as Day103Audit[];
+      const report=projectDay103Metrics(inventory,rows,audit,now,start,end);
+      this.db.exec("COMMIT");opened=false;
+      return report;
+    }catch{
+      if(opened)try{this.db.exec("ROLLBACK");}catch{/* fail closed */}
+      return day103Unavailable("snapshot_unavailable");
+    }
   }
   /** Trusted fixture inventory entry; no user-facing enqueue or dispatch endpoint. */
   enqueue(mode:Mode,f:Day99FrozenIntent){

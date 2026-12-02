@@ -399,3 +399,6 @@ jobs:
 
       - name: Day 102 noon durable query-only reconciliation queue (isolated NO_GO)
         run: npm run test:recovery-writer-reconciliation-queue
+
+      - name: Day 103 noon scoped read-only reconciliation metrics (isolated NO_GO)
+        run: npm run test:recovery-writer-reconciliation-observability

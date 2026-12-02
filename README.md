@@ -1516,3 +1516,7 @@ Day 97 resource mutations and journal events share one SQLite transaction. Bound
 ### Day 103 noon — Scoped reconciliation metrics (isolated NO_GO)
 
 `SQLiteDay102ReconciliationQueueLab.observe()` reads queue and audit in a single local transaction; `projectDay103Metrics()` validates frozen coverage and calculates backlog, age, current expired-lease ratio, due counts and windowed events. Invalid snapshots return null metrics. Run `npm run test:recovery-writer-reconciliation-observability`. See [lab notes](docs/day103-noon-reconciliation-observability.md).
+
+### Day 103 evening — Advisory reconciliation monitoring (isolated NO_GO)
+
+`attachDay103Observability()` samples the existing queue without rerunning the Provider worker; keeps all prior blockers and adds fixed advisory alert codes. See [integration notes](docs/day103-evening-reconciliation-observability-release-boundary.md). Run the Day 103 metrics and Day 99 archive release boundary tests. Production remains NO_GO.

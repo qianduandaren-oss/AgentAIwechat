@@ -1512,3 +1512,7 @@ Day 97 resource mutations and journal events share one SQLite transaction. Bound
 ### Day 102 evening — Leased original-receipt queries and release diagnostics (isolated NO_GO)
 
 `reviewDay102QueueReleaseBoundary()` validates explicit frozen inventory coverage, claims the durable query queue, checks its lease before each original-receipt query, and reuses Day 101 diagnostics without a second Provider call. Existing blockers remain; completion still checks lease and grant. Run `npm run test:recovery-writer-reconciliation-queue` and `npm run test:recovery-writer-historical-evidence-archive-release-boundary`. See [integration contract](docs/day102-evening-reconciliation-queue-release-boundary.md). Production remains NO_GO.
+
+### Day 103 noon — Scoped reconciliation metrics (isolated NO_GO)
+
+`SQLiteDay102ReconciliationQueueLab.observe()` reads queue and audit in a single local transaction; `projectDay103Metrics()` validates frozen coverage and calculates backlog, age, current expired-lease ratio, due counts and windowed events. Invalid snapshots return null metrics. Run `npm run test:recovery-writer-reconciliation-observability`. See [lab notes](docs/day103-noon-reconciliation-observability.md).

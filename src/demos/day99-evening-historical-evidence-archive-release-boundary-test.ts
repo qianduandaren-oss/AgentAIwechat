@@ -1,3 +1,4 @@
+import { attachDay103Observability } from "../runtime/recovery-writer-reconciliation-observability-release-boundary.js";
 import { reviewDay102QueueReleaseBoundary as review102, Day102QueryTimeout } from "../runtime/recovery-writer-reconciliation-queue-release-boundary.js";
 import { SQLiteDay102ReconciliationQueueLab as Queue102 } from "../runtime/recovery-writer-reconciliation-queue.js";
 import { reviewDay101ProviderReleaseBoundary as review101 } from "../runtime/recovery-writer-provider-receipt-release-boundary.js";
@@ -376,9 +377,36 @@ try {
           assert.equal(v.publishAuthorized,false);
           assert.equal(v.automaticResend,false);
           assert.ok(v.blockers.includes("archive_candidate_provenance_unverified"));
+          const monitored=attachDay103Observability(v,"isolated_lab",queue,scope102,[mapped],0,clock102);
+          assert.equal(monitored.monitoring.metrics!.activeBacklog,0);
+          assert.equal(monitored.monitoring.metrics!.candidateRecorded,1);
+          assert.equal(monitored.alerts.length,0);
+          assert.equal(monitored.publishAuthorized,false);
+          assert.ok(v.blockers.every(b=>monitored.blockers.includes(b)));
+          const incomplete=attachDay103Observability(v,"isolated_lab",queue,scope102,[],0,clock102);
+          assert.equal(incomplete.monitoring.metrics,null);
+          assert.equal(incomplete.alerts.join(","),"metrics_unavailable");
+          assert.equal(providerReads,before+1);
           const again=await run102(queue);
           assert.equal(again.queueChecks[0].claim,"not_eligible");
           assert.equal(providerReads,before+1);
+        });
+        await queueCase("day103-expired",async queue=>{
+          const before=providerReads;
+          const v=await run102(queue,{...provider,query:async req=>{
+            clock102+=30000;return providerSign(makePayload(req));
+          }});
+          assert.equal(v.queueChecks[0].completion,"stale_lease");
+          const m=attachDay103Observability(v,"isolated_lab",queue,scope102,[mapped],0,clock102);
+          assert.equal(m.monitoring.metrics!.expiredLeases,1);
+          assert.ok(m.alerts.includes("lease_expired"));
+          assert.ok(!m.alerts.includes("backlog_age_high"));
+          clock102+=270000;
+          const older=attachDay103Observability(v,"isolated_lab",queue,scope102,[mapped],0,clock102);
+          assert.equal(older.monitoring.metrics!.oldestBacklogAgeMs,300000);
+          assert.ok(older.alerts.includes("backlog_age_high"));
+          assert.equal(providerReads,before);
+          assert.equal(older.automaticResend,false);
         });
         await queueCase("coverage",async queue=>{
           const before=providerReads;
@@ -416,6 +444,11 @@ try {
           assert.equal((await run102(queue,unknown,absent)).queueChecks[0].completion,"retry_wait");
           clock102+=4000;
           assert.equal((await run102(queue,unknown,absent)).queueChecks[0].completion,"manual_review");
+          assert.equal(count,3);
+          const m=attachDay103Observability(v,"isolated_lab",queue,scope102,[mapped],0,clock102);
+          assert.equal(m.monitoring.metrics!.budgetExhausted,1);
+          assert.ok(m.alerts.includes("manual_review_pending"));
+          assert.ok(m.alerts.includes("retry_budget_exhausted"));
           assert.equal(count,3);
         });
         await queueCase("timeout",async queue=>{
@@ -459,6 +492,12 @@ try {
           new Proxy([{provider,actor:actor102}],{get(){throw Error("production work read");}}),forbidden102);
         assert.equal(prod102.queueReason,"queue_not_evaluated");
         assert.equal(prod102.publishAuthorized,false);
+        const prod103=attachDay103Observability(prod102,"production_release",forbidden102,
+          new Proxy(scope102,{get(){throw Error("production scope read");}}),
+          new Proxy([mapped],{get(){throw Error("production inventory read");}}),0,0);
+        assert.equal(prod103.monitoring.reason,"metrics_not_evaluated");
+        assert.equal(prod103.alerts.length,0);
+        assert.equal(prod103.publishAuthorized,false);
         assert.equal(providerReads,before102);
         const beforeProvider=providerReads;
         const forbiddenProviders=new Proxy([provider],{get(){throw Error("production provider read");}});

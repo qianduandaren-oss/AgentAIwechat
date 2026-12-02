@@ -17,6 +17,10 @@ export interface Day103Metrics {
 const n=(x:unknown):x is number=>typeof x==="number"&&Number.isSafeInteger(x)&&x>=0;
 const id=(x:unknown):x is string=>typeof x==="string"&&/^[A-Za-z0-9._:-]{1,256}$/.test(x);
 const retry=new Set(["signed_unknown","receipt_missing","query_timeout"]);
+const manual=new Set(["signature_invalid","receipt_binding_mismatch","head_rollback_suspect","head_fork_suspect",
+  "head_continuity_unproven","event_inclusion_unproven","anchor_missing_or_invalid","policy_changed",
+  "policy_scope_or_key_denied","provider_local_event_conflict","provider_cross_comparison_unavailable",
+  "unclassified_diagnostic","budget_exhausted"]);
 const match="fixture_signature_anchor_membership_match_not_authority";
 const flags={observationTrusted:false as const,publishAuthorized:false as const,automaticResend:false as const};
 export function day103Unavailable(reason:string,missing=0,unexpected=0,invalid=0){
@@ -52,7 +56,7 @@ export function projectDay103Metrics(expected:ReadonlyMap<string,string>,rows:re
     for(const e of es){
       if(!n(e.at)||e.at>now||e.at<previous||!n(e.epoch)||!id(e.actor)){good=false;break;}
       previous=e.at;
-      if(e.event==="enqueue"&&state===""&&e.epoch===0&&e.reason==="enqueued"){
+      if(e.event==="enqueue"&&state===""&&e.epoch===0&&e.reason==="enqueued"&&e.actor==="fixture-control"){
         state="pending";enqueue=e.at;
       }else if(e.event==="grant"&&state!==""&&e.epoch===0&&(e.reason==="enabled"||e.reason==="revoked")){
         continue;
@@ -64,7 +68,7 @@ export function projectDay103Metrics(expected:ReadonlyMap<string,string>,rows:re
       }else if(state==="leased"&&e.epoch===epoch&&
         ((e.event==="retry_wait"&&epoch<3&&retry.has(e.reason)&&e.at<claimAt+30000&&e.actor===owner)||
          (e.event==="candidate_recorded"&&e.reason===match&&e.at<claimAt+30000&&e.actor===owner)||
-         (e.event==="manual_review"&&e.reason!==match&&
+         (e.event==="manual_review"&&manual.has(e.reason)&&
           ((e.at<claimAt+30000&&e.actor===owner&&(!retry.has(e.reason))&&
             (e.reason!=="budget_exhausted"||epoch===3))||
            (e.reason==="budget_exhausted"&&epoch===3&&e.at>=claimAt+30000))))){

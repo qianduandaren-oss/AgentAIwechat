@@ -50,5 +50,50 @@ try{
   assert.equal(b.apply(mode,sample(6,[])).resolved,1);
   assert.equal(count(),6);
   assert.equal(a.apply(mode,sample(6,[])).publishAuthorized,false);
+  // Day 104 evening: scope grant, episode/revision CAS, durable ACK and rollback.
+  a.apply(mode,sample(7,["backlog_age_high"]));
+  const actor="operator-A";
+  const request=()=>({...scope,code:"backlog_age_high" as const,expectedEpisode:backlog().episode,
+    expectedRevision:backlog().revision,grantRevision:1});
+  const ackCount=()=>Number((db.prepare("SELECT count(*) AS n FROM d104_ack_audit").get() as {n:number}).n);
+  const first=request();
+  assert.equal(a.acknowledge(mode,actor,first,7000).status,"permission_denied");
+  assert.equal(a.setAckGrant(mode,scope,actor,0,true),true);
+  assert.equal(b.acknowledge(mode,actor,{...first,tenantId:"other"},7000).status,"permission_denied");
+  assert.equal(a.setAckGrant(mode,scope,actor,0,false),false);
+  db.exec("CREATE TRIGGER d104_ack_fail BEFORE INSERT ON d104_ack_audit BEGIN SELECT RAISE(ABORT,'fixture failure'); END");
+  let ackFailed=false;
+  try{a.acknowledge(mode,actor,first,7000);}catch{ackFailed=true;}
+  assert.equal(ackFailed,true);
+  assert.equal(backlog().acknowledged,0);
+  assert.equal(backlog().revision,first.expectedRevision);
+  assert.equal(ackCount(),0);
+  db.exec("DROP TRIGGER d104_ack_fail");
+  assert.equal(b.acknowledge(mode,actor,first,7000).status,"acknowledged");
+  assert.equal(backlog().state,"open");
+  assert.equal(backlog().acknowledged,1);
+  assert.equal(a.acknowledge(mode,actor,first,7000).status,"stale_incident");
+  assert.equal(b.acknowledge(mode,actor,request(),7000).status,"already_acknowledged");
+  assert.equal(ackCount(),1);
+  const restart=new Lab(path);
+  try{assert.equal(restart.inspect(mode,scope).find(x=>x.code==="backlog_age_high")!.acknowledged,1);}
+  finally{restart.close();}
+  a.apply(mode,sample(8,["metrics_unavailable"],false));
+  assert.equal(backlog().acknowledged,1);
+  assert.equal(backlog().observation,"unknown");
+  a.apply(mode,sample(9,[]));
+  b.apply(mode,sample(10,["backlog_age_high"]));
+  assert.equal(backlog().acknowledged,0);
+  assert.equal(a.acknowledge(mode,actor,first,10000).status,"stale_incident");
+  const fresh=request();
+  a.apply(mode,sample(11,["backlog_age_high"]));
+  assert.equal(a.acknowledge(mode,actor,fresh,11000).status,"stale_incident");
+  assert.equal(a.setAckGrant(mode,scope,actor,1,false),true);
+  assert.equal(b.setAckGrant(mode,scope,actor,2,true),true);
+  assert.equal(a.acknowledge(mode,actor,request(),11000).status,"permission_denied");
+  assert.equal(b.acknowledge(mode,actor,{...request(),grantRevision:3},11000).status,"acknowledged");
+  assert.equal(ackCount(),2);
+  assert.equal(a.acknowledge("production_release",actor,null as unknown as ReturnType<typeof request>,0).status,"alerts_not_evaluated");
+  assert.equal(backlog().state,"open");
   console.log("Day 104 alert lifecycle fixture: PASS (NO_GO)");
 }finally{db.close();b.close();a.close();rmSync(dir,{recursive:true,force:true});}

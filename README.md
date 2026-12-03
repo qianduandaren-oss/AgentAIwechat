@@ -1525,3 +1525,7 @@ Day 97 resource mutations and journal events share one SQLite transaction. Bound
 
 - [Lifecycle contract](docs/day104-noon-alert-lifecycle.md)
 - `npm run test:recovery-writer-alert-lifecycle`
+
+### Day 104 evening — advisory incident ACK (isolated NO_GO)
+
+`attachDay104AlertLifecycle()` consumes an existing Day 103 monitoring report, with no extra Provider queries. `SQLiteDay104AlertLifecycleLab.acknowledge()` checks a separate scoped grant and incident episode/revision, stores ACK and audit atomically, and leaves the incident open. See [integration notes](docs/day104-evening-alert-lifecycle-release-boundary.md). Run `npm run test:recovery-writer-alert-lifecycle` and `npm run test:recovery-writer-historical-evidence-archive-release-boundary`. No production authority.

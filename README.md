@@ -1520,3 +1520,8 @@ Day 97 resource mutations and journal events share one SQLite transaction. Bound
 ### Day 103 evening — Advisory reconciliation monitoring (isolated NO_GO)
 
 `attachDay103Observability()` samples the existing queue without rerunning the Provider worker; keeps all prior blockers and adds fixed advisory alert codes. See [integration notes](docs/day103-evening-reconciliation-observability-release-boundary.md). Run the Day 103 metrics and Day 99 archive release boundary tests. Production remains NO_GO.
+
+### Day 104 noon — durable advisory alert lifecycle (NO_GO)
+
+- [Lifecycle contract](docs/day104-noon-alert-lifecycle.md)
+- `npm run test:recovery-writer-alert-lifecycle`

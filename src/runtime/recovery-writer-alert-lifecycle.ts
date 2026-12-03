@@ -6,6 +6,7 @@ type Mode="isolated_lab"|"production_release";
 export type Day104Scope={tenantId:string;runId:string;monitorId:string};
 export type Day104Sample=Day104Scope & {binding:string;policyRevision:number;seq:number;sampledAt:number;
   available:boolean;alerts:readonly Day103Alert[]};
+export type Day104AckRequest=Day104Scope & {code:Day103Alert;expectedEpisode:number;expectedRevision:number;grantRevision:number};
 type Incident={code:Day103Alert;episode:number;revision:number;state:"open"|"resolved";
   observation:"present"|"unknown"|"absent";openedAt:number;lastSeen:number;resolvedAt:number|null;acknowledged:number};
 type Cursor={binding:string;policyRevision:number;seq:number;sampledAt:number;payload:string};
@@ -30,7 +31,17 @@ export class SQLiteDay104AlertLifecycleLab {
         resolvedAt INTEGER,acknowledged INTEGER NOT NULL,PRIMARY KEY(scope,code));
       CREATE TABLE IF NOT EXISTS d104_transition(
         scope TEXT NOT NULL,code TEXT NOT NULL,episode INTEGER NOT NULL,event TEXT NOT NULL,
-        sampleSeq INTEGER NOT NULL,at INTEGER NOT NULL,PRIMARY KEY(scope,code,episode,event));`);
+        sampleSeq INTEGER NOT NULL,at INTEGER NOT NULL,PRIMARY KEY(scope,code,episode,event));
+      CREATE TABLE IF NOT EXISTS d104_ack_grant(
+        scope TEXT NOT NULL,principal TEXT NOT NULL,revision INTEGER NOT NULL,enabled INTEGER NOT NULL,
+        PRIMARY KEY(scope,principal));
+      CREATE TABLE IF NOT EXISTS d104_ack_grant_audit(
+        scope TEXT NOT NULL,principal TEXT NOT NULL,revision INTEGER NOT NULL,enabled INTEGER NOT NULL,
+        PRIMARY KEY(scope,principal,revision));
+      CREATE TABLE IF NOT EXISTS d104_ack_audit(
+        scope TEXT NOT NULL,code TEXT NOT NULL,episode INTEGER NOT NULL,revision INTEGER NOT NULL,
+        principal TEXT NOT NULL,grantRevision INTEGER NOT NULL,sampleSeq INTEGER NOT NULL,at INTEGER NOT NULL,
+        PRIMARY KEY(scope,code,episode));`);
   }
   close(){this.db.close();}
   private tx<T>(fn:()=>T):T{
@@ -92,6 +103,47 @@ export class SQLiteDay104AlertLifecycleLab {
       this.db.prepare(`INSERT INTO d104_cursor VALUES(?,?,?,?,?,?) ON CONFLICT(scope) DO UPDATE SET
         seq=excluded.seq,sampledAt=excluded.sampledAt,payload=excluded.payload`).run(scope,s.binding,s.policyRevision,s.seq,s.sampledAt,payload);
       return result("sample_applied",opened,resolved);
+    });
+  }
+  /** Trusted lab control plane only; separate from Day 102 queue grants. */
+  setAckGrant(mode:Mode,s:Day104Scope,principal:string,expected:number,enabled:boolean):boolean{
+    if(mode!=="isolated_lab"||!validScope(s)||!id(principal)||!int(expected)||
+      expected>=Number.MAX_SAFE_INTEGER||typeof enabled!=="boolean")return false;
+    const scope=key(s);
+    return this.tx(()=>{
+      if(!this.db.prepare("SELECT 1 FROM d104_cursor WHERE scope=?").get(scope))return false;
+      const g=this.db.prepare("SELECT revision FROM d104_ack_grant WHERE scope=? AND principal=?")
+        .get(scope,principal) as {revision:number}|undefined;
+      if((g?.revision??0)!==expected)return false;
+      this.db.prepare(`INSERT INTO d104_ack_grant VALUES(?,?,?,?) ON CONFLICT(scope,principal)
+        DO UPDATE SET revision=excluded.revision,enabled=excluded.enabled`).run(scope,principal,expected+1,enabled?1:0);
+      this.db.prepare("INSERT INTO d104_ack_grant_audit VALUES(?,?,?,?)").run(scope,principal,expected+1,enabled?1:0);
+      return true;
+    });
+  }
+  /** principal and at come from a trusted fixture boundary, not the request body. ACK is not resolution. */
+  acknowledge(mode:Mode,principal:string,q:Day104AckRequest,at:number){
+    if(mode!=="isolated_lab")return result("alerts_not_evaluated");
+    if(!validScope(q)||!id(principal)||!codes.includes(q.code)||!int(q.expectedEpisode)||q.expectedEpisode===0||
+      !int(q.expectedRevision)||q.expectedRevision===0||!int(q.grantRevision)||q.grantRevision===0||!int(at))
+      return result("invalid_ack");
+    const scope=key(q);
+    return this.tx(()=>{
+      const g=this.db.prepare("SELECT revision,enabled FROM d104_ack_grant WHERE scope=? AND principal=?")
+        .get(scope,principal) as {revision:number;enabled:number}|undefined;
+      if(!g||g.enabled!==1||g.revision!==q.grantRevision)return result("permission_denied");
+      const old=this.incident(scope,q.code);
+      if(!old||old.state!=="open"||old.episode!==q.expectedEpisode||old.revision!==q.expectedRevision)
+        return result("stale_incident");
+      if(old.acknowledged===1)return result("already_acknowledged");
+      const cursor=this.db.prepare("SELECT seq,sampledAt FROM d104_cursor WHERE scope=?").get(scope) as
+        {seq:number;sampledAt:number}|undefined;
+      if(!cursor||at<cursor.sampledAt||old.revision>=Number.MAX_SAFE_INTEGER)return result("invalid_ack");
+      const revision=old.revision+1;
+      this.save(scope,{...old,revision,acknowledged:1});
+      this.db.prepare("INSERT INTO d104_ack_audit VALUES(?,?,?,?,?,?,?,?)")
+        .run(scope,q.code,old.episode,revision,principal,g.revision,cursor.seq,at);
+      return result("acknowledged");
     });
   }
   /** Read-only latest episode per code; transition history remains in audit. Trusted scoped caller only. */

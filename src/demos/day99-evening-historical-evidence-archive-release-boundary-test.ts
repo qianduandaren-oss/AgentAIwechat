@@ -1,3 +1,5 @@
+import { attachDay104AlertLifecycle } from "../runtime/recovery-writer-alert-lifecycle-release-boundary.js";
+import { SQLiteDay104AlertLifecycleLab as Alert104 } from "../runtime/recovery-writer-alert-lifecycle.js";
 import { attachDay103Observability } from "../runtime/recovery-writer-reconciliation-observability-release-boundary.js";
 import { reviewDay102QueueReleaseBoundary as review102, Day102QueryTimeout } from "../runtime/recovery-writer-reconciliation-queue-release-boundary.js";
 import { SQLiteDay102ReconciliationQueueLab as Queue102 } from "../runtime/recovery-writer-reconciliation-queue.js";
@@ -407,6 +409,37 @@ try {
           assert.ok(older.alerts.includes("backlog_age_high"));
           assert.equal(providerReads,before);
           assert.equal(older.automaticResend,false);
+          // Day 104: real Day 103 report, no additional Provider or queue execution.
+          const incidents=new Alert104(join(dir,"day104-incidents.sqlite"));
+          try{
+            const meta={tenantId:scope102.tenantId,runId:scope102.runId,monitorId:"fixture-monitor",
+              binding:"fixture-inventory-v1",policyRevision:1,seq:1,sampledAt:clock102};
+            const observed=attachDay104AlertLifecycle(older,"isolated_lab",incidents,meta);
+            assert.equal(observed.lifecycle.opened,2);
+            assert.equal(attachDay104AlertLifecycle(older,"isolated_lab",incidents,meta).lifecycle.status,"exact_replay");
+            const current=incidents.inspect("isolated_lab",meta).find(x=>x.code==="backlog_age_high")!;
+            assert.equal(current.state,"open");
+            assert.equal(incidents.setAckGrant("isolated_lab",meta,"fixture-operator",0,true),true);
+            const ack=incidents.acknowledge("isolated_lab","fixture-operator",
+              {...meta,code:current.code,expectedEpisode:current.episode,expectedRevision:current.revision,grantRevision:1},clock102);
+            assert.equal(ack.status,"acknowledged");
+            const unavailable=attachDay103Observability(v,"isolated_lab",queue,scope102,[],0,clock102);
+            assert.equal(attachDay104AlertLifecycle(unavailable,"isolated_lab",incidents,{...meta,seq:2}).lifecycle.opened,1);
+            const after=incidents.inspect("isolated_lab",meta).find(x=>x.code==="backlog_age_high")!;
+            assert.equal(after.observation,"unknown");
+            assert.equal(after.acknowledged,1);
+            assert.equal(after.state,"open");
+            assert.equal(attachDay104AlertLifecycle(older,"production_release",
+              new Proxy({} as Alert104,{get(){throw Error("production incident access");}}),
+              new Proxy(meta,{get(){throw Error("production metadata access");}})).lifecycle.status,"alerts_not_evaluated");
+            assert.ok(older.blockers.every(b=>observed.blockers.includes(b)));
+            assert.equal(observed.publishAuthorized,false);
+            assert.equal(observed.automaticResend,false);
+            assert.equal(ack.publishAuthorized,false);
+            assert.equal(providerReads,before);
+            assert.equal(queue.observe("isolated_lab",scope102,[mapped],0,clock102).metrics!.expiredLeases,1);
+          }finally{incidents.close();}
+
         });
         await queueCase("coverage",async queue=>{
           const before=providerReads;

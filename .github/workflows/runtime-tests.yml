@@ -405,3 +405,6 @@ jobs:
 
       - name: Day 104 noon durable advisory alert lifecycle (isolated NO_GO)
         run: npm run test:recovery-writer-alert-lifecycle
+
+      - name: Day 105 noon fixed advisory release acceptance matrix (isolated NO_GO)
+        run: npm run test:recovery-writer-release-acceptance-matrix

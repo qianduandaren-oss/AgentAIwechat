@@ -151,7 +151,8 @@
     "test:recovery-writer-provider-receipt-contract": "npm run build && node dist/demos/day101-noon-provider-receipt-contract-test.js",
     "test:recovery-writer-reconciliation-queue": "npm run build && node dist/demos/day102-noon-reconciliation-queue-test.js",
     "test:recovery-writer-reconciliation-observability": "npm run build && node dist/demos/day103-noon-reconciliation-observability-test.js",
-    "test:recovery-writer-alert-lifecycle": "npm run build && node dist/demos/day104-noon-alert-lifecycle-test.js"
+    "test:recovery-writer-alert-lifecycle": "npm run build && node dist/demos/day104-noon-alert-lifecycle-test.js",
+    "test:recovery-writer-release-acceptance-matrix": "npm run build && node dist/demos/day105-noon-release-acceptance-matrix-test.js"
   },
   "devDependencies": {
     "typescript": "^5.8.3"

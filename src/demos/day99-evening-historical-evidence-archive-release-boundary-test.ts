@@ -1,3 +1,4 @@
+import { DAY105_BASELINE, DAY105_POLICY, projectDay105Acceptance } from "../runtime/recovery-writer-release-acceptance-matrix.js";
 import { attachDay104AlertLifecycle } from "../runtime/recovery-writer-alert-lifecycle-release-boundary.js";
 import { SQLiteDay104AlertLifecycleLab as Alert104 } from "../runtime/recovery-writer-alert-lifecycle.js";
 import { attachDay103Observability } from "../runtime/recovery-writer-reconciliation-observability-release-boundary.js";
@@ -389,6 +390,45 @@ try {
           assert.equal(incomplete.monitoring.metrics,null);
           assert.equal(incomplete.alerts.join(","),"metrics_unavailable");
           assert.equal(providerReads,before+1);
+          // Day 105: project an existing composed report; no new Worker or incident sample.
+          const incident105=new Alert104(join(dir,"day105-match.sqlite"));
+          try{
+            const meta={tenantId:scope102.tenantId,runId:scope102.runId,monitorId:"fixture-monitor-105",
+              binding:"fixture-inventory-v1",policyRevision:1,seq:1,sampledAt:clock102};
+            const report=attachDay104AlertLifecycle(monitored,"isolated_lab",incident105,meta);
+            const scope105={tenantId:meta.tenantId,runId:meta.runId,binding:meta.binding,
+              policy:DAY105_POLICY,effectIds:[mapped.intent.effectId]};
+            const input105={scope:scope105,report,baseline:DAY105_BASELINE,
+              journal:[{effectId:mapped.intent.effectId,reason:observed.reason}]};
+            const queueBefore=JSON.stringify(queue.observe("isolated_lab",scope102,[mapped],0,clock102));
+            const incidentsBefore=JSON.stringify(incident105.inspect("isolated_lab",meta));
+            const matrix=projectDay105Acceptance("isolated_lab",scope105,input105);
+            assert.equal(matrix.rows.length,6);
+            assert.ok(matrix.rows.every(x=>x.observation==="matched"&&x.production==="unverified"));
+            assert.ok(matrix.rows.every(x=>x.regression==="verified_pinned_baseline"));
+            assert.equal(matrix.action,"hold");
+            assert.equal(matrix.publishAuthorized,false);
+            assert.equal(matrix.automaticResend,false);
+            assert.ok(report.blockers.every(b=>matrix.blockers.includes(b)));
+            assert.equal(projectDay105Acceptance("isolated_lab",scope105,{...input105,journal:undefined})
+              .rows.find(x=>x.id==="R2")!.observation,"unknown");
+            assert.equal(projectDay105Acceptance("isolated_lab",scope105,{...input105,scope:{...scope105,tenantId:"other"}})
+              .reason,"scope_or_inventory_conflict");
+            const unavailableReport={...report,monitoring:incomplete.monitoring,alerts:incomplete.alerts};
+            const unavailableMatrix=projectDay105Acceptance("isolated_lab",scope105,{...input105,report:unavailableReport});
+            assert.equal(unavailableMatrix.rows.find(x=>x.id==="R5")!.observation,"unknown");
+            assert.equal(unavailableMatrix.rows.find(x=>x.id==="R6")!.observation,"unknown");
+            const prodMatrix=projectDay105Acceptance("production_release",
+              new Proxy(scope105,{get(){throw Error("production scope read");}}),
+              new Proxy(input105,{get(){throw Error("production input read");}}));
+            assert.equal(prodMatrix.reason,"matrix_not_evaluated");
+            assert.ok(prodMatrix.rows.every(x=>x.observation==="unknown"&&x.production==="unverified"));
+            assert.equal(prodMatrix.publishAuthorized,false);
+            assert.equal(providerReads,before+1);
+            assert.equal(JSON.stringify(queue.observe("isolated_lab",scope102,[mapped],0,clock102)),queueBefore);
+            assert.equal(JSON.stringify(incident105.inspect("isolated_lab",meta)),incidentsBefore);
+            assert.equal(resource.effectCount(d,"B"),1);
+          }finally{incident105.close();}
           const again=await run102(queue);
           assert.equal(again.queueChecks[0].claim,"not_eligible");
           assert.equal(providerReads,before+1);
@@ -436,6 +476,13 @@ try {
             assert.equal(observed.publishAuthorized,false);
             assert.equal(observed.automaticResend,false);
             assert.equal(ack.publishAuthorized,false);
+            const scope105={tenantId:meta.tenantId,runId:meta.runId,binding:meta.binding,
+              policy:DAY105_POLICY,effectIds:[mapped.intent.effectId]};
+            const matrix105=projectDay105Acceptance("isolated_lab",scope105,{scope:scope105,report:observed});
+            assert.equal(matrix105.rows.find(x=>x.id==="R5")!.observation,"blocked");
+            assert.equal(matrix105.rows.find(x=>x.id==="R6")!.observation,"blocked");
+            assert.equal(matrix105.publishAuthorized,false);
+
             assert.equal(providerReads,before);
             assert.equal(queue.observe("isolated_lab",scope102,[mapped],0,clock102).metrics!.expiredLeases,1);
           }finally{incidents.close();}

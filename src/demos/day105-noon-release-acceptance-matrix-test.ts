@@ -1,4 +1,4 @@
-import assert from "node:assert/strict";
+import {strict as assert} from "node:assert";
 import {DAY105_BASELINE,DAY105_POLICY,projectDay105Acceptance,type Day105Report,type Day105Input,type Day105Scope} from "../runtime/recovery-writer-release-acceptance-matrix.js";
 import {day103Unavailable,type Day103Metrics} from "../runtime/recovery-writer-reconciliation-observability.js";
 

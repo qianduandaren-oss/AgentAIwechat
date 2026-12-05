@@ -1,3 +1,4 @@
+import { buildDay106Manifest, prepareDay106Artifacts, verifyDay106Manifest, type Day106Input } from "../runtime/recovery-writer-evidence-manifest.js";
 import { DAY105_BASELINE, DAY105_POLICY, projectDay105Acceptance } from "../runtime/recovery-writer-release-acceptance-matrix.js";
 import { attachDay104AlertLifecycle } from "../runtime/recovery-writer-alert-lifecycle-release-boundary.js";
 import { SQLiteDay104AlertLifecycleLab as Alert104 } from "../runtime/recovery-writer-alert-lifecycle.js";
@@ -418,6 +419,55 @@ try {
             const unavailableMatrix=projectDay105Acceptance("isolated_lab",scope105,{...input105,report:unavailableReport});
             assert.equal(unavailableMatrix.rows.find(x=>x.id==="R5")!.observation,"unknown");
             assert.equal(unavailableMatrix.rows.find(x=>x.id==="R6")!.observation,"unknown");
+            // Day 106: export only already observed fixture data; no Worker or state transition.
+            const input106:Day106Input={scope:scope105,acceptance:matrix,
+              local:{sourceCommit:null,environment:{node:null,npm:null,os:null}}};
+            const artifacts=prepareDay106Artifacts(input106);
+            const built=buildDay106Manifest("isolated_lab",input106,artifacts);
+            if(built.status!=="built")throw Error("expected Day 106 integration manifest: "+built.reason);
+            const verified=verifyDay106Manifest("isolated_lab",built.manifestBytes,built.manifestSha256,artifacts);
+            if(verified.status!=="integrity_matched")throw Error("expected integration integrity");
+            assert.equal(verified.provenanceVerified,false);
+            assert.equal(verified.publishAuthorized,false);
+            assert.equal(verified.automaticResend,false);
+            assert.ok(matrix.blockers.every(b=>built.manifest.acceptance.blockers.includes(b)));
+            assert.ok(built.manifest.acceptance.rows.every(x=>x.observation==="matched"&&x.production==="unverified"));
+            assert.equal(built.manifest.local.execution,"not_attested");
+            const again106=buildDay106Manifest("isolated_lab",input106,[...artifacts].reverse());
+            if(again106.status!=="built")throw Error("expected deterministic re-export");
+            assert.equal(again106.manifestSha256,built.manifestSha256);
+            const altered=artifacts[0].bytes.slice();
+            altered[0]^=1;
+            assert.equal(verifyDay106Manifest("isolated_lab",built.manifestBytes,built.manifestSha256,
+              [{...artifacts[0],bytes:altered},artifacts[1]]).status,"rejected");
+            const unknownInput={...input106,acceptance:unavailableMatrix};
+            const unknownArtifacts=prepareDay106Artifacts(unknownInput);
+            const unknownBundle=buildDay106Manifest("isolated_lab",unknownInput,unknownArtifacts);
+            if(unknownBundle.status!=="built")throw Error("expected unavailable evidence bundle");
+            assert.equal(unknownBundle.manifest.acceptance.rows.find(x=>x.id==="R5")!.observation,"unknown");
+            assert.equal(unknownBundle.manifest.acceptance.rows.find(x=>x.id==="R6")!.observation,"unknown");
+            assert.equal(verifyDay106Manifest("isolated_lab",unknownBundle.manifestBytes,unknownBundle.manifestSha256,
+              unknownArtifacts).status,"integrity_matched");
+            assert.equal(verifyDay106Manifest("isolated_lab",unknownBundle.manifestBytes,built.manifestSha256,
+              unknownArtifacts).status,"rejected");
+            // Even a self-consistent replacement is not a trusted execution claim.
+            const replacement={...input106,local:{...input106.local,sourceCommit:"a".repeat(40)}};
+            const replacementFiles=prepareDay106Artifacts(replacement);
+            const replacementBundle=buildDay106Manifest("isolated_lab",replacement,replacementFiles);
+            if(replacementBundle.status!=="built")throw Error("expected self-consistent replacement");
+            const replacementResult=verifyDay106Manifest("isolated_lab",replacementBundle.manifestBytes,
+              replacementBundle.manifestSha256,replacementFiles);
+            if(replacementResult.status!=="integrity_matched")throw Error("expected replacement integrity");
+            assert.equal(replacementResult.provenanceVerified,false);
+            assert.equal(replacementResult.publishAuthorized,false);
+            const noReadInput=new Proxy(input106,{get(){throw Error("production export input read");}});
+            const noReadFiles=new Proxy(artifacts,{get(){throw Error("production export artifact read");}});
+            const prodBuild106=buildDay106Manifest("production_release",noReadInput,noReadFiles);
+            const prodVerify106=verifyDay106Manifest("production_release",
+              new Proxy(built.manifestBytes,{get(){throw Error("production export bytes read");}}),"",noReadFiles);
+            if(prodBuild106.status!=="rejected"||prodVerify106.status!=="rejected")throw Error("production export must reject");
+            assert.equal(prodBuild106.reason,"manifest_not_evaluated");
+            assert.equal(prodVerify106.reason,"manifest_not_evaluated");
             const prodMatrix=projectDay105Acceptance("production_release",
               new Proxy(scope105,{get(){throw Error("production scope read");}}),
               new Proxy(input105,{get(){throw Error("production input read");}}));

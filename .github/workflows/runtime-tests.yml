@@ -408,3 +408,6 @@ jobs:
 
       - name: Day 105 noon fixed advisory release acceptance matrix (isolated NO_GO)
         run: npm run test:recovery-writer-release-acceptance-matrix
+
+      - name: Day 106 noon deterministic evidence manifest (isolated NO_GO)
+        run: npm run test:recovery-writer-evidence-manifest

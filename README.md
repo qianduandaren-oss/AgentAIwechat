@@ -1538,3 +1538,8 @@ Day 97 resource mutations and journal events share one SQLite transaction. Bound
 ### Week 15 checkpoint — Day 105 evening (isolated NO_GO)
 
 [Integration and Week 15 checkpoint](docs/day105-evening-week15-checkpoint.md). The existing Day 99 composite regression now projects Day 105 from already collected Day 100–104 fixture reports; tests assert no extra Provider query, unchanged observed queue/incident state, preserved blockers and fixed HOLD. Run `npm run test:recovery-writer-release-acceptance-matrix` and `npm run test:recovery-writer-historical-evidence-archive-release-boundary`. Week 16 begins with reproducible evidence manifests, not production enablement.
+
+
+### Day 106 — Reproducible acceptance evidence
+- [Manifest contract and integrity checks](docs/day106-noon-evidence-manifest.md)
+- `npm run test:recovery-writer-evidence-manifest` (isolated lab, NO_GO)

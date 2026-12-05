@@ -152,7 +152,8 @@
     "test:recovery-writer-reconciliation-queue": "npm run build && node dist/demos/day102-noon-reconciliation-queue-test.js",
     "test:recovery-writer-reconciliation-observability": "npm run build && node dist/demos/day103-noon-reconciliation-observability-test.js",
     "test:recovery-writer-alert-lifecycle": "npm run build && node dist/demos/day104-noon-alert-lifecycle-test.js",
-    "test:recovery-writer-release-acceptance-matrix": "npm run build && node dist/demos/day105-noon-release-acceptance-matrix-test.js"
+    "test:recovery-writer-release-acceptance-matrix": "npm run build && node dist/demos/day105-noon-release-acceptance-matrix-test.js",
+    "test:recovery-writer-evidence-manifest": "npm run build && node dist/demos/day106-noon-evidence-manifest-test.js"
   },
   "devDependencies": {
     "typescript": "^5.8.3"

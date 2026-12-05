@@ -1,0 +1,16 @@
+# Day 107 morning — independent evidence anchor and scope verification (2026-12-06)
+
+## Baseline
+Main before this lesson: ded258eb2580d4e39194c5deb7a992feb6937dba. Push CI 47507104613 completed successfully; job 145633795348 confirms Build, Day 99 evening composite, Day 105 matrix and Day 106 manifest tests passed. This is historical evidence for that commit only.
+
+Day 106 verifyDay106Manifest validates canonical bytes and two fixed artifacts against a caller-supplied digest, and explicitly returns provenanceVerified=false. A replacement bundle and a freshly calculated digest can pass. The next layer must not let a bundle supply its own trust anchor.
+
+## Proposed Day 107 lab contract (not implemented in morning)
+- Separate untrusted bundle bytes from an independently provisioned trusted lab anchor and a trusted current verification request. Anchor contains digest, tenantId, runId, binding, policy, exact unique effectId set, purpose (portfolio_review), claimed local sourceCommit, revision, validity interval. Pin the anchor by independently supplied current revision for the same scope and purpose. Require a non-null claimed commit for this scoped lab check; it does not attest that the code actually ran.
+- Deny production mode before reading any input; use a trusted injected clock, require safe integer revision/time values, reject outside the half-open validity interval [notBefore, expiresAt). Reject unknown or duplicate effect IDs, scope/purpose/version mismatch, stale revision and wrong digest. Exact repeated inspection of the same current bundle is read-only and allowed, not a second business execution.
+- Call existing verifyDay106Manifest with the anchor digest, then read verified canonical bytes (snapshot input bytes before verification if needed) and compare embedded scope and local claimed commit against trusted request and anchor. Compare complete effect ID sets, not counts. No additional provider lookup, worker run, queue mutation, ACK or release approval.
+- Result may describe trusted_lab_anchor_matched, not a real authenticated CI provenance attestation. Keep provenanceVerified=false, observationTrusted=false, publishAuthorized=false and automaticResend=false. Preserve original acceptance rows and blockers; do not infer actual test execution from local metadata or convert historical CI into current CI.
+- No claim of independently authentic storage, anti-rollback persistence or real IAM from an in-memory fixture. A stale or compromised trust source or clock invalidates the freshness guarantee. For real deployments use authenticated trust distribution, authenticated scope, monotonic durable revision/rollback protection and actual attested execution. No raw credentials or sensitive identifiers.
+
+## Planned acceptance
+Current independently pinned anchor + exact bundle matches. Modified byte, rehashed replacement, wrong tenant/run/binding/policy, missing/extra/duplicate effect ID, wrong purpose, null or mismatched claimed source commit, stale revision, expired/not-yet-valid anchor reject. At expiresAt reject. Repeated current inspection is read-only. Production mode must not touch inputs. Evening integration reuses Day 99–106 composite fixture and checks unchanged observable snapshots and Provider query count. Production remains NO_GO.

@@ -1553,3 +1553,7 @@ The existing composite fixture exports Day 105 acceptance evidence without anoth
 - [Noon contract and reproduction](docs/day107-noon-evidence-provenance.md)
 - `npm run test:recovery-writer-evidence-provenance`
 - Current lab anchor match is not execution provenance or release authorization.
+
+### Day 107 evening — independently pinned evidence integration (isolated NO_GO)
+
+The Day 99 composite regression pins a designated Day 106 bundle before checking candidates, rejects stale revision and substituted digest/source, and preserves unknown observations under a separate current anchor. Production inputs are not read. Existing query and state snapshot assertions still apply. See [integration notes](docs/day107-evening-evidence-provenance-integration.md). Run `npm run test:recovery-writer-evidence-provenance` and `npm run test:recovery-writer-historical-evidence-archive-release-boundary`. Lab provisioning is not real attestation or durable anti-rollback; production remains NO_GO.

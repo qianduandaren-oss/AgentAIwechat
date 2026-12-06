@@ -1547,3 +1547,9 @@ Day 97 resource mutations and journal events share one SQLite transaction. Bound
 ### Day 106 evening — Evidence manifest integration (isolated NO_GO)
 
 The existing composite fixture exports Day 105 acceptance evidence without another Provider query or incident sample. Repeatability, altered bytes, unavailable observations, self-consistent replacement and production no-read checks are covered; provenance remains unverified. See [integration notes](docs/day106-evening-evidence-manifest-integration.md). Run `npm run test:recovery-writer-evidence-manifest` and `npm run test:recovery-writer-historical-evidence-archive-release-boundary`.
+
+### Day 107 — independent lab evidence anchor (NO_GO)
+
+- [Noon contract and reproduction](docs/day107-noon-evidence-provenance.md)
+- `npm run test:recovery-writer-evidence-provenance`
+- Current lab anchor match is not execution provenance or release authorization.

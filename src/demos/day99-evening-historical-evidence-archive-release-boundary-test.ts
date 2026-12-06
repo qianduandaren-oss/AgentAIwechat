@@ -1,3 +1,4 @@
+import { verifyDay107Evidence, type Day107Request, type Day107Anchor, type Day107Bundle } from "../runtime/recovery-writer-evidence-provenance.js";
 import { buildDay106Manifest, prepareDay106Artifacts, verifyDay106Manifest, type Day106Input } from "../runtime/recovery-writer-evidence-manifest.js";
 import { DAY105_BASELINE, DAY105_POLICY, projectDay105Acceptance } from "../runtime/recovery-writer-release-acceptance-matrix.js";
 import { attachDay104AlertLifecycle } from "../runtime/recovery-writer-alert-lifecycle-release-boundary.js";
@@ -460,6 +461,60 @@ try {
             if(replacementResult.status!=="integrity_matched")throw Error("expected replacement integrity");
             assert.equal(replacementResult.provenanceVerified,false);
             assert.equal(replacementResult.publishAuthorized,false);
+            // Day 107: pin the expected digest before accepting a submitted candidate.
+            // The independent lab control-plane inputs are synthetic, not authenticated production state.
+            const source107="a".repeat(40);
+            const req107:Day107Request={scope:scope105,purpose:"portfolio_review",sourceCommit:source107,currentRevision:8};
+            const known107:Day107Bundle={manifestBytes:replacementBundle.manifestBytes,artifacts:replacementFiles};
+            const anchor107:Day107Anchor={scope:scope105,purpose:"portfolio_review",sourceCommit:source107,
+              revision:8,notBefore:1000,expiresAt:2000,manifestSha256:replacementBundle.manifestSha256};
+            const check107=(r=req107,a=anchor107,now=1500,b=known107)=>verifyDay107Evidence("isolated_lab",r,a,now,b);
+            const match107=check107();
+            assert.equal(match107.status,"trusted_lab_anchor_matched");
+            assert.equal(match107.provenanceVerified,false);
+            assert.equal(match107.observationTrusted,false);
+            assert.equal(match107.publishAuthorized,false);
+            assert.equal(match107.automaticResend,false);
+            assert.equal(check107().status,"trusted_lab_anchor_matched");
+            assert.equal(check107(req107,anchor107,1000).status,"trusted_lab_anchor_matched");
+            const reject107=(v:ReturnType<typeof check107>,reason:string)=>{
+              if(v.status!=="rejected")throw Error("expected Day 107 rejection");
+              assert.equal(v.reason,reason);
+              assert.equal(v.publishAuthorized,false);
+            };
+            reject107(check107(req107,{...anchor107,revision:7}),"revision_conflict");
+            reject107(check107(req107,anchor107,2000),"anchor_outside_validity");
+            reject107(check107({...req107,scope:{...scope105,tenantId:"other"}}),"scope_conflict");
+            const other107={...replacement,local:{...replacement.local,sourceCommit:"b".repeat(40)}};
+            const otherFiles107=prepareDay106Artifacts(other107);
+            const otherBuilt107=buildDay106Manifest("isolated_lab",other107,otherFiles107);
+            if(otherBuilt107.status!=="built")throw Error("expected alternate bundle");
+            assert.equal(verifyDay106Manifest("isolated_lab",otherBuilt107.manifestBytes,
+              otherBuilt107.manifestSha256,otherFiles107).status,"integrity_matched");
+            const otherBundle107={manifestBytes:otherBuilt107.manifestBytes,artifacts:otherFiles107};
+            reject107(check107(req107,anchor107,1500,otherBundle107),"manifest_digest_mismatch");
+            reject107(check107(req107,{...anchor107,manifestSha256:otherBuilt107.manifestSha256},1500,otherBundle107),"source_commit_conflict");
+            // A correctly pinned unavailable observation stays unknown, not trusted or healthy.
+            const unknown107={...replacement,acceptance:unavailableMatrix};
+            const unknownFiles107=prepareDay106Artifacts(unknown107);
+            const unknownBuilt107=buildDay106Manifest("isolated_lab",unknown107,unknownFiles107);
+            if(unknownBuilt107.status!=="built")throw Error("expected unknown bundle");
+            const nextReq107={...req107,currentRevision:9};
+            const nextAnchor107={...anchor107,revision:9,manifestSha256:unknownBuilt107.manifestSha256};
+            reject107(check107(nextReq107,anchor107),"revision_conflict");
+            const unknownResult107=check107(nextReq107,nextAnchor107,1500,
+              {manifestBytes:unknownBuilt107.manifestBytes,artifacts:unknownFiles107});
+            assert.equal(unknownResult107.status,"trusted_lab_anchor_matched");
+            assert.equal(unknownResult107.observationTrusted,false);
+            assert.equal(unknownResult107.publishAuthorized,false);
+            assert.equal(unknownBuilt107.manifest.acceptance.rows.find(x=>x.id==="R5")!.observation,"unknown");
+            assert.equal(unknownBuilt107.manifest.acceptance.rows.find(x=>x.id==="R6")!.observation,"unknown");
+            assert.ok(unavailableMatrix.blockers.every(b=>unknownBuilt107.manifest.acceptance.blockers.includes(b)));
+            // Access counters distinguish early refusal from a caught exception in the verifier.
+            let reads107=0;
+            const guarded107=<T extends object>(x:T)=>new Proxy(x,{get(){reads107++;throw Error("production input read");}});
+            reject107(verifyDay107Evidence("production_release",guarded107(req107),guarded107(anchor107),NaN,guarded107(known107)),"provenance_not_evaluated");
+            assert.equal(reads107,0);
             const noReadInput=new Proxy(input106,{get(){throw Error("production export input read");}});
             const noReadFiles=new Proxy(artifacts,{get(){throw Error("production export artifact read");}});
             const prodBuild106=buildDay106Manifest("production_release",noReadInput,noReadFiles);

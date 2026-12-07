@@ -1557,3 +1557,7 @@ The existing composite fixture exports Day 105 acceptance evidence without anoth
 ### Day 107 evening — independently pinned evidence integration (isolated NO_GO)
 
 The Day 99 composite regression pins a designated Day 106 bundle before checking candidates, rejects stale revision and substituted digest/source, and preserves unknown observations under a separate current anchor. Production inputs are not read. Existing query and state snapshot assertions still apply. See [integration notes](docs/day107-evening-evidence-provenance-integration.md). Run `npm run test:recovery-writer-evidence-provenance` and `npm run test:recovery-writer-historical-evidence-archive-release-boundary`. Lab provisioning is not real attestation or durable anti-rollback; production remains NO_GO.
+
+### Day 108 noon — fail-closed lab deployment boundary (NO_GO)
+
+[Contract and reproduction](docs/day108-noon-deployment-boundary.md). Explicit mock/test lab profile, generic readiness, lazy trusted fixture factory and Day 107 evidence verification are separate stages. Run `npm run test:recovery-writer-deployment-boundary`. Production is rejected before input access; this is not OS isolation or actual deployment.

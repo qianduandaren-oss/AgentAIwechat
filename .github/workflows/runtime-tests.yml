@@ -414,3 +414,9 @@ jobs:
 
       - name: Day 107 noon independent evidence anchor (isolated NO_GO)
         run: npm run test:recovery-writer-evidence-provenance
+
+      - name: Day 108 legacy runtime configuration demo
+        run: npm run demo:runtime-config
+
+      - name: Day 108 noon fail-closed lab deployment boundary (NO_GO)
+        run: npm run test:recovery-writer-deployment-boundary

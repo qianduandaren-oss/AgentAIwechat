@@ -154,7 +154,8 @@
     "test:recovery-writer-alert-lifecycle": "npm run build && node dist/demos/day104-noon-alert-lifecycle-test.js",
     "test:recovery-writer-release-acceptance-matrix": "npm run build && node dist/demos/day105-noon-release-acceptance-matrix-test.js",
     "test:recovery-writer-evidence-manifest": "npm run build && node dist/demos/day106-noon-evidence-manifest-test.js",
-    "test:recovery-writer-evidence-provenance": "npm run build && node dist/demos/day107-noon-evidence-provenance-test.js"
+    "test:recovery-writer-evidence-provenance": "npm run build && node dist/demos/day107-noon-evidence-provenance-test.js",
+    "test:recovery-writer-deployment-boundary": "npm run build && node dist/demos/day108-noon-deployment-boundary-test.js"
   },
   "devDependencies": {
     "typescript": "^5.8.3"

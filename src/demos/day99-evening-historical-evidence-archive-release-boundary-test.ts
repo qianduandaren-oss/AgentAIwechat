@@ -1,3 +1,4 @@
+import { runDay108LabBoundary, type Day108LabFactory } from "../runtime/recovery-writer-deployment-boundary.js";
 import { verifyDay107Evidence, type Day107Request, type Day107Anchor, type Day107Bundle } from "../runtime/recovery-writer-evidence-provenance.js";
 import { buildDay106Manifest, prepareDay106Artifacts, verifyDay106Manifest, type Day106Input } from "../runtime/recovery-writer-evidence-manifest.js";
 import { DAY105_BASELINE, DAY105_POLICY, projectDay105Acceptance } from "../runtime/recovery-writer-release-acceptance-matrix.js";
@@ -515,6 +516,66 @@ try {
             const guarded107=<T extends object>(x:T)=>new Proxy(x,{get(){reads107++;throw Error("production input read");}});
             reject107(verifyDay107Evidence("production_release",guarded107(req107),guarded107(anchor107),NaN,guarded107(known107)),"provenance_not_evaluated");
             assert.equal(reads107,0);
+            // Day 108: reuse already collected evidence behind an explicit lab-only bootstrap.
+            const env108={RECOVERY_DEPLOYMENT_MODE:"isolated_lab",NODE_ENV:"test",LLM_PROVIDER:"mock"};
+            let factoryCalls108=0,envReads108=0;
+            const guardedEnv108=new Proxy(env108,{get(){envReads108++;throw Error("production env read");}});
+            const factory108:Day108LabFactory=config=>{
+              factoryCalls108++;
+              assert.equal(config.environment,"test");
+              assert.equal(config.llm.provider,"mock");
+              return {request:req107,anchor:anchor107,now:1500,bundle:known107};
+            };
+            const reject108=(v:ReturnType<typeof runDay108LabBoundary>,reason:string)=>{
+              if(v.status!=="rejected")throw Error("expected Day 108 rejection");
+              assert.equal(v.reason,reason);
+              assert.equal(v.publishAuthorized,false);
+              assert.equal(v.automaticResend,false);
+              assert.equal(v.observationTrusted,false);
+            };
+            for(const mode of ["production_release",undefined,"unknown"])
+              reject108(runDay108LabBoundary(mode,guardedEnv108,factory108),"deployment_mode_rejected");
+            assert.equal(envReads108,0);
+            reject108(runDay108LabBoundary("isolated_lab",{...env108,NODE_ENV:"production"},factory108),"lab_profile_conflict");
+            reject108(runDay108LabBoundary("isolated_lab",{...env108,LLM_TIMEOUT_MS:"99"},factory108),"lab_readiness_rejected");
+            assert.equal(factoryCalls108,0);
+            const ok108=runDay108LabBoundary("isolated_lab",env108,factory108);
+            if(ok108.status!=="lab_evaluated")throw Error("expected Day 108 lab evaluation");
+            assert.equal(ok108.configReady,true);
+            assert.equal(ok108.labInputsAvailable,true);
+            assert.equal(ok108.evidenceStatus,"trusted_lab_anchor_matched");
+            assert.equal(ok108.publishAuthorized,false);
+            assert.equal(ok108.automaticResend,false);
+            assert.equal(ok108.observationTrusted,false);
+            assert.equal(ok108.provenanceVerified,false);
+            assert.equal(factoryCalls108,1);
+            const expired108=runDay108LabBoundary("isolated_lab",env108,c=>({...factory108(c),now:2000}));
+            reject108(expired108,"lab_evidence_rejected");
+            if(!("evidenceReason" in expired108))throw Error("expected Day 108 evidence reason");
+            assert.equal(expired108.evidenceReason,"anchor_outside_validity");
+            assert.equal(expired108.configReady,true);
+            assert.equal(expired108.labInputsAvailable,true);
+            const unknown108=runDay108LabBoundary("isolated_lab",env108,c=>{
+              factory108(c);
+              return {request:nextReq107,anchor:nextAnchor107,now:1500,
+                bundle:{manifestBytes:unknownBuilt107.manifestBytes,artifacts:unknownFiles107}};
+            });
+            assert.equal(unknown108.status,"lab_evaluated");
+            assert.equal(unknown108.observationTrusted,false);
+            assert.equal(unknown108.publishAuthorized,false);
+            assert.equal(unknownBuilt107.manifest.acceptance.rows.find(x=>x.id==="R5")!.observation,"unknown");
+            assert.equal(unknownBuilt107.manifest.acceptance.rows.find(x=>x.id==="R6")!.observation,"unknown");
+            assert.ok(unavailableMatrix.blockers.every(b=>unknownBuilt107.manifest.acceptance.blockers.includes(b)));
+            const failed108=runDay108LabBoundary("isolated_lab",env108,()=>{
+              throw Error("SYNTHETIC_DAY108_FACTORY_DETAIL");
+            });
+            reject108(failed108,"lab_factory_failed");
+            assert.equal(failed108.configReady,true);
+            assert.equal(failed108.labInputsAvailable,false);
+            assert.equal(JSON.stringify(failed108).includes("SYNTHETIC_DAY108_FACTORY_DETAIL"),false);
+            assert.equal(factoryCalls108,3);
+            assert.equal(runDay108LabBoundary("isolated_lab",env108,factory108).status,"lab_evaluated");
+            assert.equal(factoryCalls108,4);
             const noReadInput=new Proxy(input106,{get(){throw Error("production export input read");}});
             const noReadFiles=new Proxy(artifacts,{get(){throw Error("production export artifact read");}});
             const prodBuild106=buildDay106Manifest("production_release",noReadInput,noReadFiles);

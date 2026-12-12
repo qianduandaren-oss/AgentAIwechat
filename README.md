@@ -1,5 +1,10 @@
 # Agent AI 工程师 · Day 1–94 TypeScript 实战项目
 
+## Week 17 / Day 113：工程基线与回归门禁（2026-12-12）
+
+- [基线采集、回归门禁与验证说明](docs/day113-regression-gate.md)：`npm run test:baseline`、`npm run baseline && npm run baseline:gate`。新增 Node.js 脚本为独立检查层，复用现有 npm scripts，不替换原有 Runtime 或发布治理。
+- 夹具测试在云端 Node.js 22 通过；真实仓库编译及七项基线检查未执行，生产仍 NO_GO。以下历史进度标记原样保留，不代表当前工程验收状态。
+
 这是 Agent AI 工程师学习过程里的持续演进代码仓库。
 
 项目不是每天新建一个孤立 Demo，而是围绕同一套 TypeScript Agent Runtime 不断往生产级方向补能力：从最早的 LLM 调用、Tool Calling、Planner、Multi-Agent，到后面的 Evaluation、Tracing、Budget、安全、可靠性、优雅停机、Cancellation，以及现在的 Durable Execution / Recovery。

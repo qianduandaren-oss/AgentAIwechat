@@ -24,13 +24,16 @@ assert(denied.status === "BLOCKED" && calls === 0, "budget before transport");
 const lab = make();
 const [first, second] = await Promise.all([lab.run(), lab.run()]);
 assert(first.status === "USAGE_RECORDED" && first.reservedMicros === 228 &&
-  first.estimatedCostMicros === 18 && first.heldMicros === 0, "price estimate");
+  first.estimatedCostMicros === 18 && first.heldMicros === 228, "price estimate");
 assert(second.status === "BLOCKED" && Number(calls) === 1, "single use concurrent");
 
 const unknownUsage = await make({}, async () =>
   new Response(JSON.stringify({ ...payload, usage: undefined }))).run();
 assert(unknownUsage.status === "UNKNOWN" && unknownUsage.heldMicros === 228,
   "missing usage holds reserve");
+const server = await make({}, async () => new Response("unavailable", { status: 503 })).run();
+assert(server.status === "UNKNOWN" && server.reason === "SERVER" && server.heldMicros === 228,
+  "server error holds reserve");
 const modelMismatch = await make({}, async () =>
   new Response(JSON.stringify({ ...payload, model: "other" }))).run();
 assert(modelMismatch.status === "UNKNOWN", "model mismatch");

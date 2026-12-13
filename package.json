@@ -158,7 +158,8 @@
     "test:recovery-writer-deployment-boundary": "npm run build && node dist/demos/day108-noon-deployment-boundary-test.js",
     "baseline": "node scripts/baseline-runner.mjs",
     "baseline:gate": "node scripts/regression-gate.mjs",
-    "test:baseline": "node scripts/regression-gate.test.mjs"
+    "test:baseline": "node scripts/regression-gate.test.mjs",
+    "test:provider-adapter": "npm run build && node dist/demos/day114-provider-test.js"
   },
   "devDependencies": {
     "typescript": "^5.8.3"

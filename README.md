@@ -1570,3 +1570,9 @@ The Day 99 composite regression pins a designated Day 106 bundle before checking
 ### Day 108 evening — deployment boundary integration (isolated NO_GO)
 
 The existing Day 99 composite regression supplies the Day 107 fixture inputs only after explicit lab configuration and readiness pass. Production and unknown modes do not read env or invoke the factory; valid, expired and unavailable evidence are distinguished without new Provider calls. See [integration notes](docs/day108-evening-deployment-boundary-integration.md). Run `npm run test:recovery-writer-deployment-boundary` and `npm run test:recovery-writer-historical-evidence-archive-release-boundary`. No production startup, automatic resend or OS isolation claim.
+
+
+### Day 114 — bounded text provider conformance (isolated NO_GO)
+
+- [Adapter](docs/day114-noon-provider-adapter.md) and [single-attempt conformance](docs/day114-evening-provider-conformance.md).
+- `npm run test:provider-adapter`; `npm run test:provider-conformance`. Default factory stays mock. Local single-use reservation and typed no-retry/no-fallback are not durable paid-runtime admission or billing settlement. Real smoke/E2E NOT_RUN; production NO_GO.

@@ -1,4 +1,5 @@
 import { callLLM } from "../llm/client.js";
+import { OpenAITextProvider, TextProviderError } from "../llm/providers/openai-text-provider.js";
 import type {
   LLMGenerateOptions,
   LLMProvider,
@@ -8,6 +9,8 @@ import type { RuntimeConfig } from "../config/runtime-config.js";
 import { TimeoutError, withRetry, withTimeout } from "./resilience.js";
 
 function shouldRetryLLM(error: unknown): boolean {
+  // Paid text adapter errors cannot retry without per-attempt admission.
+  if (error instanceof TextProviderError) return false;
   if (error instanceof TimeoutError) return true;
   if (!(error instanceof Error)) return false;
   return /(timeout|temporar|rate.?limit|429|5\d\d|connection|network)/i.test(error.message);
@@ -52,8 +55,10 @@ export function createResilientLLMInvoker(
   request: LLMRequest,
   options?: LLMGenerateOptions
 ) => Promise<unknown> {
-  return async (provider, request, options = {}) =>
-    withRetry(
+  return async (provider, request, options = {}) => {
+    // The restricted text lab has no production budget/receipt integration.
+    if (provider instanceof OpenAITextProvider) throw new TextProviderError("CONFIG");
+    return withRetry(
       () => {
         throwIfAborted(options.signal);
         return withTimeout(
@@ -67,4 +72,5 @@ export function createResilientLLMInvoker(
       { maxRetries: config.maxRetries, baseDelayMs: 200 },
       error => !options.signal?.aborted && shouldRetryLLM(error)
     );
+  };
 }

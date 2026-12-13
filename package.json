@@ -159,7 +159,8 @@
     "baseline": "node scripts/baseline-runner.mjs",
     "baseline:gate": "node scripts/regression-gate.mjs",
     "test:baseline": "node scripts/regression-gate.test.mjs",
-    "test:provider-adapter": "npm run build && node dist/demos/day114-provider-test.js"
+    "test:provider-adapter": "npm run build && node dist/demos/day114-provider-test.js",
+    "test:provider-conformance": "npm run build && node dist/demos/day114-provider-conformance-test.js"
   },
   "devDependencies": {
     "typescript": "^5.8.3"

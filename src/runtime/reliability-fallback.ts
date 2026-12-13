@@ -4,6 +4,7 @@ import type {
   LLMRequest
 } from "../llm/types.js";
 import { TimeoutError } from "./resilience.js";
+import { TextProviderError } from "../llm/providers/openai-text-provider.js";
 
 export type ReliabilityFailureKind =
   | "timeout"
@@ -20,6 +21,14 @@ export interface ReliabilityFallbackDecision {
 }
 
 export function classifyReliabilityFailure(error: unknown): ReliabilityFallbackDecision {
+  if (error instanceof TextProviderError) {
+    const kind: ReliabilityFailureKind =
+      error.code === "RATE_LIMIT" ? "rate_limit" :
+      error.code === "SERVER" ? "server_error" :
+      error.code === "NETWORK" ? "network" : "deterministic";
+    return { shouldFallback: false, kind,
+      reason: "typed text provider failure: paid fallback admission is not enabled" };
+  }
   if (error instanceof TimeoutError) {
     return { shouldFallback: true, kind: "timeout", reason: "primary provider timed out after retries" };
   }

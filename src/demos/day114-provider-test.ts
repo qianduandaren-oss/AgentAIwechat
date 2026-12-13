@@ -65,4 +65,28 @@ await rejects(() => cancelling.generate(request, { signal: controller.signal }),
 await rejects(() => new OpenAITextProvider(config, async () => {
   throw new Error(config.apiKey);
 }).generate(request), "NETWORK");
+// A refusal, unexpected tool call or empty text must not become a completed task.
+for (const message of [
+  { role: "assistant", content: "text", refusal: "declined" },
+  { role: "assistant", content: "text", tool_calls: [] },
+  { role: "assistant", content: " " }
+]) {
+  await rejects(() => fake({ ...payload, choices: [{ finish_reason: "stop", message }] })
+    .generate(request), "PROTOCOL");
+}
+await rejects(() => fake({ ...payload, usage: { prompt_tokens: 10,
+  completion_tokens: 4, total_tokens: 15 } }).generate(request), "PROTOCOL");
+await rejects(() => new OpenAITextProvider(config, async () =>
+  new Response("not json")).generate(request), "PROTOCOL");
+await rejects(() => new OpenAITextProvider(config, async () =>
+  new Response("forbidden", { status: 403 })).generate(request), "AUTH");
+const pending = new AbortController();
+const waiting = new OpenAITextProvider(config, async (_url, init) =>
+  new Promise<Response>((_resolve, reject) => {
+    assert(init?.signal === pending.signal, "pending signal propagated");
+    pending.signal.addEventListener("abort", () => reject(new Error("aborted")), { once: true });
+  }));
+const inFlight = waiting.generate(request, { signal: pending.signal });
+pending.abort();
+await rejects(() => inFlight, "CANCELLED");
 console.log("Day 114 text provider fixtures passed.");

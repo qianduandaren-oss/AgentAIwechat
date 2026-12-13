@@ -94,7 +94,7 @@ export class SingleTextAttempt {
         return report("UNKNOWN", "TOKEN_BOUND_VIOLATION", 1, reserved, reserved);
       const estimate = cost(input, output, p);
       // Price-based estimate only, never a receipt or confirmed actual charge.
-      return report("USAGE_RECORDED", "PRICE_ESTIMATE_ONLY", 1, reserved, 0, estimate);
+      return report("USAGE_RECORDED", "PRICE_ESTIMATE_ONLY", 1, reserved, reserved, estimate);
     } catch (error) {
       return report("UNKNOWN", controller.signal.aborted ? reason :
         error instanceof TextProviderError ? error.code : "UNCLASSIFIED",

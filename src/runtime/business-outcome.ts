@@ -51,7 +51,7 @@ export function verifyFreshLookup(
       messages.indexOf(call) + 1 !== messages.indexOf(observation)) return reject("CALL_MISMATCH");
   const payload = object(parse(call.content)?.toolCall);
   const args = object(payload?.arguments);
-  if (payload?.id !== call.toolCallId || payload.name !== policy.tool ||
+  if (payload?.id !== call.toolCallId || payload?.name !== policy.tool ||
       !args || Object.keys(args).length !== 1 || args.keyword !== policy.keyword) return reject("CALL_MISMATCH");
   const observed = parse(observation.content);
   if (!observed) return reject("INVALID_OBSERVATION");
@@ -72,7 +72,7 @@ export function verifyFreshLookup(
       event.outcome !== "executed" || event.reason !== "tool_executed")
     return reject("FRESH_EXECUTION_UNPROVEN");
   const record = object(observed.result);
-  if (record?.sourceId !== policy.sourceId || record.fact !== policy.fact)
+  if (record?.sourceId !== policy.sourceId || record?.fact !== policy.fact)
     return reject("SOURCE_MISMATCH");
   if (result.text !== policy.fact + "；依据：" + policy.sourceId) return reject("ANSWER_MISMATCH");
   return { decision: "ACCEPTED", reason: "FRESH_LOOKUP_VERIFIED", traceId };

@@ -162,4 +162,7 @@ await checkBudgetStop();
 await checkTimeoutStop();
 await checkClosingMode();
 
+// Keep the historical runtime checks, then execute the Day 115 evidence regressions.
+await import("./day115-e2e-test.js");
+
 console.log("Production runtime integration checks passed");

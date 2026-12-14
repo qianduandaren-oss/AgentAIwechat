@@ -3,6 +3,7 @@ import type { RuntimeConfig } from "../config/runtime-config.js";
 import type { ToolPermissionRule } from "../security/tool-permission.js";
 import { ProductionAgentRuntime } from "../runtime/production-runtime.js";
 import { ToolRegistry } from "../tools/registry.js";
+import { verifyFreshLookup, type FreshLookupPolicy } from "../runtime/business-outcome.js";
 
 function assert(condition: unknown, message: string): asserts condition {
   if (!condition) throw new Error("Day 115: " + message);
@@ -13,6 +14,7 @@ const tool = "search_knowledge";
 const callId = "fixture-call-115";
 const record = { sourceId: "course-fixture-001", fact: "周六上午 9:00 开课" };
 const answer = (value: typeof record) => value.fact + "；依据：" + value.sourceId;
+const policy: FreshLookupPolicy = { goal: "周末班什么时候上课？请给出依据。", tool, keyword: "周末班", resourceId: "global", resourceType: "customer", actorId: "system", agentId: "agent", ...record };
 
 class FixtureProvider implements LLMProvider {
   readonly requests: LLMRequest[] = [];
@@ -77,6 +79,29 @@ async function check(scenario: Scenario) {
   const result = await runtime.runStructured("周末班什么时候上课？请给出依据。", { signal: controller.signal });
   const audit = await runtime.listAuditEvents();
   const executed = audit.filter(e => e.action === tool && e.outcome === "executed");
+  const report = verifyFreshLookup(result, audit, policy);
+  const expected = scenario === "allowed" ? "ACCEPTED" : scenario === "denied" ? "DENIED" : scenario === "pending" ? "PENDING_APPROVAL" : "NOT_ACCEPTED";
+  assert(report.decision === expected, scenario + ": wrong evidence decision " + report.reason);
+  if (scenario === "allowed" && result.status === "completed") {
+    const reject = (run: typeof result, events: typeof audit, label: string) =>
+      assert(verifyFreshLookup(run, events, policy).decision === "NOT_ACCEPTED", label);
+    reject(result, [], "missing audit");
+    reject(result, audit.map(e => ({ ...e, traceId: "other-trace" })), "wrong trace");
+    reject(result, [...audit, ...audit], "duplicate audit");
+    reject(result, audit.map(e => ({ ...e, resourceId: "other-resource" })), "wrong resource");
+    reject(result, audit.map(e => ({ ...e, actorId: "other-actor" })), "wrong actor");
+    const mutate = (change: (m: typeof result.result.messages[number]) => void) => {
+      const copy = structuredClone(result);
+      const m = copy.result.messages.find(m => m.role === "tool");
+      assert(m, "test observation missing"); change(m); return copy;
+    };
+    reject(mutate(m => { m.toolCallId = "other-call"; }), audit, "wrong call id");
+    reject(mutate(m => { m.content = "invalid json"; }), audit, "malformed observation");
+    reject(mutate(m => { m.content = JSON.stringify({ ...JSON.parse(m.content), fromCache: true }); }), audit, "cache cannot prove fresh execution");
+    reject(mutate(m => { m.content = JSON.stringify({ ...JSON.parse(m.content), result: { ...record, sourceId: "wrong-source" } }); }), audit, "wrong observed source");
+    assert(verifyFreshLookup(result, [...audit, ...audit.map(e => ({ ...e, traceId: "unrelated" }))], policy).decision === "ACCEPTED", "unrelated trace must not contaminate current evidence");
+  }
+  console.log("Business outcome " + scenario + ": " + JSON.stringify(report));
   // Exact-match acceptance is intentionally scoped to this fixed synthetic task.
   const accepted = result.status === "completed" &&
     calls === 1 && provider.requests.length === 2 &&

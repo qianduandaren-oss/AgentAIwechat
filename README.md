@@ -1576,3 +1576,8 @@ The existing Day 99 composite regression supplies the Day 107 fixture inputs onl
 
 - [Adapter](docs/day114-noon-provider-adapter.md) and [single-attempt conformance](docs/day114-evening-provider-conformance.md).
 - `npm run test:provider-adapter`; `npm run test:provider-conformance`. Default factory stays mock. Local single-use reservation and typed no-retry/no-fallback are not durable paid-runtime admission or billing settlement. Real smoke/E2E NOT_RUN; production NO_GO.
+
+### Day 115 — tool-using E2E and business outcome (isolated NO_GO)
+
+- [E2E regression](docs/day115-noon-e2e-regression.md) and [business outcome verification](docs/day115-evening-business-outcome.md).
+- `npm run test:day115-e2e`; `npm run test:runtime-integration`. Single fresh read only; completed dialogue is not business success, cache or external writes require independent evidence. Live E2E NOT_RUN; production NO_GO.

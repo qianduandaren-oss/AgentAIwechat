@@ -1,4 +1,4 @@
-import type { LLMProvider, LLMRequest } from "../llm/types.js";
+import type { AgentMessage, LLMProvider, LLMRequest } from "../llm/types.js";
 import type { RuntimeConfig } from "../config/runtime-config.js";
 import type { ToolPermissionRule } from "../security/tool-permission.js";
 import { ProductionAgentRuntime } from "../runtime/production-runtime.js";
@@ -83,15 +83,16 @@ async function check(scenario: Scenario) {
   const expected = scenario === "allowed" ? "ACCEPTED" : scenario === "denied" ? "DENIED" : scenario === "pending" ? "PENDING_APPROVAL" : "NOT_ACCEPTED";
   assert(report.decision === expected, scenario + ": wrong evidence decision " + report.reason);
   if (scenario === "allowed" && result.status === "completed") {
-    const reject = (run: typeof result, events: typeof audit, label: string) =>
+    const completed = result;
+    const reject = (run: typeof completed, events: typeof audit, label: string) =>
       assert(verifyFreshLookup(run, events, policy).decision === "NOT_ACCEPTED", label);
     reject(result, [], "missing audit");
     reject(result, audit.map(e => ({ ...e, traceId: "other-trace" })), "wrong trace");
     reject(result, [...audit, ...audit], "duplicate audit");
     reject(result, audit.map(e => ({ ...e, resourceId: "other-resource" })), "wrong resource");
     reject(result, audit.map(e => ({ ...e, actorId: "other-actor" })), "wrong actor");
-    const mutate = (change: (m: typeof result.result.messages[number]) => void) => {
-      const copy = structuredClone(result);
+    const mutate = (change: (m: AgentMessage) => void) => {
+      const copy = structuredClone(completed);
       const m = copy.result.messages.find(m => m.role === "tool");
       assert(m, "test observation missing"); change(m); return copy;
     };

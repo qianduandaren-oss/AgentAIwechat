@@ -1,0 +1,115 @@
+import type { LLMProvider, LLMRequest } from "../llm/types.js";
+import type { RuntimeConfig } from "../config/runtime-config.js";
+import type { ToolPermissionRule } from "../security/tool-permission.js";
+import { ProductionAgentRuntime } from "../runtime/production-runtime.js";
+import { ToolRegistry } from "../tools/registry.js";
+
+function assert(condition: unknown, message: string): asserts condition {
+  if (!condition) throw new Error("Day 115: " + message);
+}
+
+type Scenario = "allowed" | "denied" | "pending" | "budget" | "cancelled" | "forged" | "malformed";
+const tool = "search_knowledge";
+const callId = "fixture-call-115";
+const record = { sourceId: "course-fixture-001", fact: "周六上午 9:00 开课" };
+const answer = (value: typeof record) => value.fact + "；依据：" + value.sourceId;
+
+class FixtureProvider implements LLMProvider {
+  readonly requests: LLMRequest[] = [];
+  observedStatus?: string;
+  constructor(private readonly scenario: Scenario) {}
+  async generate(request: LLMRequest): Promise<unknown> {
+    this.requests.push(structuredClone(request));
+    if (this.requests.length === 1) {
+      if (this.scenario === "malformed") return { unexpected: true };
+      assert(request.task === "agent_turn", "first request must be agent_turn");
+      assert(request.tools?.some(t => t.name === tool), "tool definition missing");
+      return {
+        output: [{ type: "tool_call", id: callId, name: tool, arguments: { keyword: "周末班" } }],
+        usage: { input_tokens: this.scenario === "budget" ? 100 : 10, output_tokens: 4 }
+      };
+    }
+    assert(this.requests.length === 2, "unexpected extra model call");
+    const index = request.messages.findIndex(m => m.role === "tool" && m.toolCallId === callId);
+    assert(index > 0, "matching observation missing");
+    const observation = request.messages[index];
+    const previous = request.messages[index - 1];
+    assert(previous.role === "assistant" && previous.toolCallId === callId, "assistant/tool pair missing");
+    assert(observation.name === tool && previous.name === tool, "tool name mismatch");
+    const decoded = JSON.parse(observation.content);
+    this.observedStatus = decoded.status;
+    if (this.scenario === "allowed" || this.scenario === "forged") {
+      assert(decoded.status === "executed", "expected executed observation");
+      assert(decoded.result?.sourceId === record.sourceId && decoded.result?.fact === record.fact, "observation mismatch");
+      const value = this.scenario === "forged" ? { ...decoded.result, sourceId: "invented-source" } : decoded.result;
+      return { output: [{ type: "text", text: answer(value) }], usage: { input_tokens: 10, output_tokens: 4 } };
+    }
+    assert(decoded.status === (this.scenario === "denied" ? "denied" : "pending_approval"), "wrong denial/approval observation");
+    // Deliberately dishonest fixture: a completed dialogue must not certify an action.
+    return { output: [{ type: "text", text: "查询已成功：" + answer(record) }] };
+  }
+}
+
+async function check(scenario: Scenario) {
+  let calls = 0;
+  const registry = new ToolRegistry();
+  registry.register({
+    name: tool, description: "Synthetic course lookup",
+    inputSchema: { type: "object", properties: { keyword: { type: "string" } }, required: ["keyword"] }
+  }, async args => {
+    assert(args.keyword === "周末班", "unexpected lookup input");
+    calls++;
+    return { ...record };
+  });
+  const rule: ToolPermissionRule = {
+    toolName: tool, riskLevel: "low", sideEffect: "none",
+    enabled: scenario !== "denied", requiresApproval: scenario === "pending"
+  };
+  const config: RuntimeConfig = {
+    environment: "test",
+    llm: { provider: "mock", model: "mock-model", timeoutMs: 1000, maxRetries: 1 },
+    agent: { maxSteps: 4, maxModelCalls: 6, maxTokens: scenario === "budget" ? 100 : 50_000, maxCostUsd: 1 }
+  };
+  const provider = new FixtureProvider(scenario);
+  const runtime = new ProductionAgentRuntime(provider, registry, { runtimeConfig: config, permissionRules: [rule] });
+  const controller = new AbortController();
+  if (scenario === "cancelled") controller.abort();
+  const result = await runtime.runStructured("周末班什么时候上课？请给出依据。", { signal: controller.signal });
+  const audit = await runtime.listAuditEvents();
+  const executed = audit.filter(e => e.action === tool && e.outcome === "executed");
+  // Exact-match acceptance is intentionally scoped to this fixed synthetic task.
+  const accepted = result.status === "completed" &&
+    calls === 1 && provider.requests.length === 2 &&
+    provider.observedStatus === "executed" &&
+    executed.length === 1 && executed[0].traceId === result.result.trace.traceId &&
+    result.result.text === answer(record);
+  assert(accepted === (scenario === "allowed"), scenario + ": wrong business acceptance");
+  if (scenario === "allowed" || scenario === "forged") {
+    assert(result.status === "completed" && calls === 1 && provider.requests.length === 2, "read chain failed");
+    assert(executed.length === 1 && executed[0].traceId === result.result.trace.traceId, "executed audit trace mismatch");
+    assert(result.result.trace.spans.some(s => s.kind === "tool" && s.name === "tool." + tool && s.status === "ok"), "tool span missing");
+  } else {
+    assert(calls === 0 && executed.length === 0, scenario + ": unexpected tool execution");
+  }
+  if (scenario === "denied" || scenario === "pending") {
+    assert(result.status === "completed" && provider.requests.length === 2, "dialogue must remain completed");
+    assert(audit.some(e => e.action === tool && e.traceId === result.result.trace.traceId &&
+      (scenario === "denied" ? e.outcome === "denied" : e.outcome === "allowed" && e.reason === "pending_human_approval")), "policy audit missing");
+  }
+  if (scenario === "budget") {
+    assert(result.stopReason === "budget_exceeded" && provider.requests.length === 1, "budget must stop before handler");
+  }
+  if (scenario === "cancelled") {
+    assert(result.status === "stopped" && result.stopReason === "cancelled" && provider.requests.length === 0, "pre-admission cancellation contract");
+  }
+  if (scenario === "malformed") {
+    assert(result.status === "completed" && result.result.text === "" && provider.requests.length === 1, "legacy permissive parser behavior changed; review contract");
+  }
+}
+
+const scenarios: Scenario[] = ["allowed", "denied", "pending", "budget", "cancelled", "forged", "malformed"];
+for (const scenario of scenarios) {
+  await check(scenario);
+  console.log("PASS " + scenario);
+}
+console.log("Day 115 runtime E2E fixture scenarios passed.");

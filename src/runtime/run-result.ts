@@ -1,6 +1,7 @@
 import type { AgentLoopResult } from "../agent/agent-loop.js";
 import { AgentRunBudgetExceededError } from "./run-budget.js";
 import { AgentRunCancelledError } from "./run-cancellation.js";
+import { RunCancelledError } from "./run-admission-controller.js";
 import { TimeoutError } from "./resilience.js";
 
 export type AgentStopReason =
@@ -24,7 +25,7 @@ export function isAgentRunSuccess(result: AgentRunResult): result is AgentRunSuc
 export function toAgentRunResult(error: unknown): AgentRunStopped {
   const message = error instanceof Error ? error.message : String(error);
 
-  if (error instanceof AgentRunCancelledError) {
+  if (error instanceof AgentRunCancelledError || error instanceof RunCancelledError) {
     return { status: "stopped", stopReason: "cancelled", message, cause: error };
   }
 

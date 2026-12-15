@@ -1,3 +1,5 @@
+import { mkdir } from "node:fs/promises";
+import { SQLiteAuditSink } from "../security/sqlite-audit-sink.js";
 import type { AgentMessage, LLMProvider, LLMRequest } from "../llm/types.js";
 import type { RuntimeConfig } from "../config/runtime-config.js";
 import type { ToolPermissionRule } from "../security/tool-permission.js";
@@ -52,7 +54,7 @@ class FixtureProvider implements LLMProvider {
   }
 }
 
-async function check(scenario: Scenario) {
+async function check(scenario: Scenario, durablePath?: string) {
   let calls = 0;
   const registry = new ToolRegistry();
   registry.register({
@@ -73,11 +75,39 @@ async function check(scenario: Scenario) {
     agent: { maxSteps: 4, maxModelCalls: 6, maxTokens: scenario === "budget" ? 100 : 50_000, maxCostUsd: 1 }
   };
   const provider = new FixtureProvider(scenario);
-  const runtime = new ProductionAgentRuntime(provider, registry, { runtimeConfig: config, permissionRules: [rule] });
+  const sink = durablePath ? new SQLiteAuditSink(durablePath) : undefined;
+  const runtime = new ProductionAgentRuntime(provider, registry, { runtimeConfig: config, permissionRules: [rule], auditSink: sink });
   const controller = new AbortController();
   if (scenario === "cancelled") controller.abort();
-  const result = await runtime.runStructured("周末班什么时候上课？请给出依据。", { signal: controller.signal });
-  const audit = await runtime.listAuditEvents();
+  const { result, audit } = await (async () => {
+    try {
+      const result = await runtime.runStructured(policy.goal, { signal: controller.signal });
+      const audit = await runtime.listAuditEvents();
+      return { result, audit };
+    } finally {
+      sink?.close();
+    }
+  })();
+  if (durablePath) {
+    assert(result.status === "completed" && audit.length === 1, "durable fixture must complete one lookup");
+    const traceId = result.result.trace.traceId;
+    const reopened = new SQLiteAuditSink(durablePath);
+    try {
+      const recovered = await reopened.listByTrace(traceId);
+      assert(JSON.stringify(recovered) === JSON.stringify(audit), "audit changed after reopen");
+      assert(verifyFreshLookup(result, recovered, policy).decision === "ACCEPTED", "reopened audit must support acceptance");
+      assert((await reopened.listByTrace("missing-trace")).length === 0, "missing trace must return no evidence");
+      assert(verifyFreshLookup(result, await reopened.listByTrace("missing-trace"), policy).decision === "NOT_ACCEPTED", "missing audit must fail closed");
+      let duplicateRejected = false;
+      try { await reopened.write(recovered[0]); } catch { duplicateRejected = true; }
+      assert(duplicateRejected, "duplicate event id must fail");
+      await reopened.write({ ...recovered[0], id: crypto.randomUUID(), traceId: "other-trace" });
+      assert((await reopened.list()).length === 2 && (await reopened.listByTrace(traceId)).length === 1, "trace query must isolate unrelated records");
+      assert(verifyFreshLookup(result, await reopened.listByTrace("other-trace"), policy).decision === "NOT_ACCEPTED", "wrong trace must fail closed");
+      assert(calls === 1 && provider.requests.length === 2, "audit recovery must not re-execute runtime");
+      console.log("Day 116 durable audit reopen fixtures passed.");
+    } finally { reopened.close(); }
+  }
   const executed = audit.filter(e => e.action === tool && e.outcome === "executed");
   const report = verifyFreshLookup(result, audit, policy);
   const expected = scenario === "allowed" ? "ACCEPTED" : scenario === "denied" ? "DENIED" : scenario === "pending" ? "PENDING_APPROVAL" : "NOT_ACCEPTED";
@@ -139,3 +169,6 @@ for (const scenario of scenarios) {
   console.log("PASS " + scenario);
 }
 console.log("Day 115 runtime E2E fixture scenarios passed.");
+
+await mkdir("tmp", { recursive: true });
+await check("allowed", `tmp/day116-audit-${crypto.randomUUID()}.db`);

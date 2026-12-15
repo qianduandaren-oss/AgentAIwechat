@@ -31,8 +31,18 @@ function parse(content: string): Record<string, unknown> | undefined {
 
 // Trusted in-process result, audit sink and task policy only; never accept model/client-supplied evidence.
 // Narrow single fresh read policy; does not certify writes, cached reads or arbitrary natural-language answers.
+export type LookupRunEvidence = Exclude<AgentRunResult, { status: "completed" }> | {
+  status: "completed";
+  result: {
+    text: string;
+    messages: Extract<AgentRunResult, { status: "completed" }>["result"]["messages"];
+    trajectory: { goal: string };
+    trace: { traceId: string };
+  };
+};
+
 export function verifyFreshLookup(
-  run: AgentRunResult, audit: readonly AuditEvent[], policy: FreshLookupPolicy
+  run: LookupRunEvidence, audit: readonly AuditEvent[], policy: FreshLookupPolicy
 ): LookupReport {
   if (run.status !== "completed") return { decision: "NOT_ACCEPTED", reason: run.stopReason };
   const result = run.result;

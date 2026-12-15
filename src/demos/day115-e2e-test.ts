@@ -1,5 +1,6 @@
 import { mkdir } from "node:fs/promises";
 import { SQLiteAuditSink } from "../security/sqlite-audit-sink.js";
+import { SQLiteBusinessEvidence, type LookupScope } from "../runtime/sqlite-business-evidence.js";
 import type { AgentMessage, LLMProvider, LLMRequest } from "../llm/types.js";
 import type { RuntimeConfig } from "../config/runtime-config.js";
 import type { ToolPermissionRule } from "../security/tool-permission.js";
@@ -54,6 +55,27 @@ class FixtureProvider implements LLMProvider {
   }
 }
 
+// Recovery accepts only the expected scope and database path, not the original run.
+async function checkRecoveredEvidence(path: string, scope: LookupScope): Promise<void> {
+  const evidence = new SQLiteBusinessEvidence(path);
+  const audit = new SQLiteAuditSink(path);
+  const emptyAudit = new SQLiteAuditSink(":memory:");
+  try {
+    const recover = (expected: LookupScope = scope) => evidence.recover(expected, "confirmed_read_only", audit);
+    assert((await recover()).decision === "ACCEPTED", "persisted projection must pass");
+    assert((await evidence.recover(scope, "unknown", audit)).reason === "EFFECT_UNKNOWN", "unknown must block");
+    assert((await recover({ ...scope, traceId: "missing-trace" })).reason === "EVIDENCE_MISSING", "missing projection must block");
+    assert((await recover({ ...scope, policyVersion: "fixture-policy-v2" })).reason === "EVIDENCE_MISMATCH", "policy revision must bind");
+    assert((await recover({ ...scope, resourceVersion: "fixture-course-v2" })).reason === "EVIDENCE_MISMATCH", "resource revision must bind");
+    assert((await recover({ ...scope, policy: { ...scope.policy, fact: "changed" } })).reason === "EVIDENCE_MISMATCH", "policy content must bind");
+    assert((await evidence.recover(scope, "confirmed_read_only", emptyAudit)).reason === "AUDIT_MISSING_OR_MISMATCH", "missing audit must block");
+    const original = (await audit.listByTrace(scope.traceId))[0];
+    await emptyAudit.write({ ...original, id: crypto.randomUUID() });
+    assert((await evidence.recover(scope, "confirmed_read_only", emptyAudit)).reason === "AUDIT_MISSING_OR_MISMATCH", "wrong audit identity must block");
+    console.log("Day 116 recovered lookup evidence fixtures passed.");
+  } finally { emptyAudit.close(); audit.close(); evidence.close(); }
+}
+
 async function check(scenario: Scenario, durablePath?: string) {
   let calls = 0;
   const registry = new ToolRegistry();
@@ -91,6 +113,15 @@ async function check(scenario: Scenario, durablePath?: string) {
   if (durablePath) {
     assert(result.status === "completed" && audit.length === 1, "durable fixture must complete one lookup");
     const traceId = result.result.trace.traceId;
+    const scope: LookupScope = { traceId, policyVersion: "fixture-policy-v1", resourceVersion: "fixture-course-v1", policy };
+    const evidence = new SQLiteBusinessEvidence(durablePath);
+    try {
+      evidence.save(result, audit, scope);
+      let duplicateRejected = false;
+      try { evidence.save(result, audit, scope); } catch { duplicateRejected = true; }
+      assert(duplicateRejected, "duplicate evidence must not replace history");
+    } finally { evidence.close(); }
+    await checkRecoveredEvidence(durablePath, scope);
     const reopened = new SQLiteAuditSink(durablePath);
     try {
       const recovered = await reopened.listByTrace(traceId);

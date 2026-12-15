@@ -1581,3 +1581,7 @@ The existing Day 99 composite regression supplies the Day 107 fixture inputs onl
 
 - [E2E regression](docs/day115-noon-e2e-regression.md) and [business outcome verification](docs/day115-evening-business-outcome.md).
 - `npm run test:day115-e2e`; `npm run test:runtime-integration`. Single fresh read only; completed dialogue is not business success, cache or external writes require independent evidence. Live E2E NOT_RUN; production NO_GO.
+
+### Day 116 — durable lookup evidence (synthetic NO_GO)
+
+[Audit reopen](docs/day116-noon-durable-evidence.md) and [recovery outcome](docs/day116-evening-recovery-outcome.md). Run `npm run test:day115-e2e` and `npm run test:runtime-integration`. Read-only scoped projection and audit identity are checked after reopening; unknown/missing evidence rejects. Separate transactions, no actual process-crash proof, no remote effect or production authorization.

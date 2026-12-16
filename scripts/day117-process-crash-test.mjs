@@ -81,8 +81,70 @@ function counts(path) {
   } finally { db.close(); }
 }
 
+
+// Compare logical contents, not just counts. SQLite metadata/WAL bytes may differ.
+function snapshot(path) {
+  const db = new DatabaseSync(path, { readOnly: true });
+  try {
+    return {
+      audit: db.prepare("SELECT seq,event_id,trace_id,payload FROM agent_audit_events ORDER BY seq").all(),
+      evidence: db.prepare("SELECT trace_id,payload FROM lookup_evidence ORDER BY trace_id").all()
+    };
+  } finally { db.close(); }
+}
+
+// Only mutates the disposable D fixture, never a user database.
+async function verifyNegativeReplay(path, traceId, recover) {
+  const db = new DatabaseSync(path);
+  try {
+    const original = db.prepare("SELECT payload FROM lookup_evidence WHERE trace_id = ?").get(traceId).payload;
+    const event = db.prepare("SELECT seq,event_id,trace_id,payload FROM agent_audit_events WHERE trace_id = ?").get(traceId);
+    const update = db.prepare("UPDATE lookup_evidence SET payload = ? WHERE trace_id = ?");
+    const variants = [
+      ["schema", e => { e.schema = 99; }, "EVIDENCE_MISMATCH"],
+      ["policy version", e => { e.scope.policyVersion = "stale"; }, "EVIDENCE_MISMATCH"],
+      ["trace", e => { e.scope.traceId = "other-trace"; }, "EVIDENCE_MISMATCH"],
+      ["audit ID", e => { e.auditId = "other-audit"; }, "AUDIT_MISSING_OR_MISMATCH"],
+      ["answer", e => { e.text = "wrong answer"; }, "ANSWER_MISMATCH"],
+      ["source", e => { const o = JSON.parse(e.messages[1].content); o.result.sourceId = "other-source"; e.messages[1].content = JSON.stringify(o); }, "SOURCE_MISMATCH"],
+      ["cache", e => { const o = JSON.parse(e.messages[1].content); o.fromCache = true; e.messages[1].content = JSON.stringify(o); }, "FRESH_EXECUTION_UNPROVEN"]
+    ];
+    async function check(label, reason) {
+      const before = snapshot(path);
+      const first = await recover("confirmed_read_only");
+      const second = await recover("confirmed_read_only");
+      assert.deepEqual(first, second, label + ": unstable replay");
+      assert.equal(first.report.decision, "NOT_ACCEPTED", label);
+      assert.equal(first.report.reason, reason, label);
+      assert.equal(first.report.traceId, traceId, label);
+      assert.deepEqual(snapshot(path), before, label + ": recovery changed rows");
+    }
+    for (const [label, mutate, reason] of variants) {
+      const e = JSON.parse(original);
+      mutate(e);
+      update.run(JSON.stringify(e), traceId);
+      await check(label, reason);
+      update.run(original, traceId);
+    }
+    update.run("{", traceId);
+    await check("malformed JSON", "EVIDENCE_UNREADABLE");
+    update.run(original, traceId);
+    db.prepare("DELETE FROM agent_audit_events WHERE event_id = ?").run(event.event_id);
+    await check("missing audit", "AUDIT_MISSING_OR_MISMATCH");
+    db.prepare("INSERT INTO agent_audit_events(seq,event_id,trace_id,payload) VALUES (?,?,?,?)")
+      .run(event.seq, event.event_id, event.trace_id, event.payload);
+    const before = snapshot(path);
+    const restored = await recover("confirmed_read_only");
+    assert.equal(restored.report.decision, "ACCEPTED");
+    assert.equal(restored.report.reason, "FRESH_LOOKUP_VERIFIED");
+    assert.deepEqual(snapshot(path), before);
+    console.log("Day 117 negative replay: nine cases, restored positive control passed.");
+  } finally { db.close(); }
+}
+
 async function recovery(path, traceId, knowledge) {
   const before = counts(path);
+  const rowsBefore = snapshot(path);
   const evidence = new SQLiteBusinessEvidence(path);
   const audit = new SQLiteAuditSink(path);
   let report;
@@ -90,6 +152,7 @@ async function recovery(path, traceId, knowledge) {
   finally { audit.close(); evidence.close(); }
   const after = counts(path);
   assert.deepEqual(after, before, "recovery changed row counts");
+  assert.deepEqual(snapshot(path), rowsBefore, "recovery changed logical row contents");
   await new Promise((ok, fail) => process.send({ kind: "report", report, before, after },
     error => error ? fail(error) : ok()));
   process.disconnect();
@@ -150,6 +213,7 @@ export async function runCrashMatrix() {
         assert.equal(unknown.report.decision, "NOT_ACCEPTED");
         assert.equal(unknown.report.reason, "EFFECT_UNKNOWN");
         assert.deepEqual(unknown.before, expected);
+        await verifyNegativeReplay(path, stopped.traceId, recover);
       }
       assert.deepEqual(counts(path), expected);
       console.log("Day 117 " + point + ": SIGKILL; " + first.report.reason + "; replay stable");

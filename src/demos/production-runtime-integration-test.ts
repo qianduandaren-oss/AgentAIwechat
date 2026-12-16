@@ -165,4 +165,9 @@ await checkClosingMode();
 // Keep the historical runtime checks, then execute the Day 115 evidence regressions.
 await import("./day115-e2e-test.js");
 
+// Native Node IPC harness lives in scripts; keep the TypeScript project free of new ambient Node declarations.
+const crashHarnessPath: string = "../../scripts/day117-process-crash-test.mjs";
+const { runCrashMatrix } = await import(crashHarnessPath) as { runCrashMatrix: () => Promise<void> };
+await runCrashMatrix();
+
 console.log("Production runtime integration checks passed");

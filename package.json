@@ -161,7 +161,8 @@
     "test:baseline": "node scripts/regression-gate.test.mjs",
     "test:provider-adapter": "npm run build && node dist/demos/day114-provider-test.js",
     "test:provider-conformance": "npm run build && node dist/demos/day114-provider-conformance-test.js",
-    "test:day115-e2e": "npm run build && node dist/demos/day115-e2e-test.js"
+    "test:day115-e2e": "npm run build && node dist/demos/day115-e2e-test.js",
+    "test:day117-crash": "npm run build && node scripts/day117-process-crash-test.mjs"
   },
   "devDependencies": {
     "typescript": "^5.8.3"

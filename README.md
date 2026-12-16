@@ -1585,3 +1585,7 @@ The existing Day 99 composite regression supplies the Day 107 fixture inputs onl
 ### Day 116 — durable lookup evidence (synthetic NO_GO)
 
 [Audit reopen](docs/day116-noon-durable-evidence.md) and [recovery outcome](docs/day116-evening-recovery-outcome.md). Run `npm run test:day115-e2e` and `npm run test:runtime-integration`. Read-only scoped projection and audit identity are checked after reopening; unknown/missing evidence rejects. Separate transactions, no actual process-crash proof, no remote effect or production authorization.
+
+### Day 117 — process crash and negative recovery replay (synthetic NO_GO)
+
+[Crash matrix](docs/day117-noon-process-crash.md) and [replay verification](docs/day117-evening-recovery-replay.md). Run `npm run test:day117-crash` or `npm run test:runtime-integration`. Four disposable writer SIGKILL barriers, nine negative persistent-evidence variants, replay and logical row-content checks. No remote effect, cryptographic integrity, OS read-only recovery, or production authorization claim.

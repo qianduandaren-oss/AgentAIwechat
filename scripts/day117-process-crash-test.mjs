@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import { fork } from "node:child_process";
 import { mkdtemp, rm } from "node:fs/promises";
+import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -9,6 +10,7 @@ import { DatabaseSync } from "node:sqlite";
 import { SQLiteAuditSink } from "../dist/security/sqlite-audit-sink.js";
 import { SQLiteBusinessEvidence } from "../dist/runtime/sqlite-business-evidence.js";
 import { policy } from "../dist/demos/lookup-fixture.js";
+import { recoverReadonlyLookup } from "../dist/runtime/sqlite-evidence-reader.js";
 
 const self = fileURLToPath(import.meta.url);
 const scopeFor = traceId => ({
@@ -145,11 +147,7 @@ async function verifyNegativeReplay(path, traceId, recover) {
 async function recovery(path, traceId, knowledge) {
   const before = counts(path);
   const rowsBefore = snapshot(path);
-  const evidence = new SQLiteBusinessEvidence(path);
-  const audit = new SQLiteAuditSink(path);
-  let report;
-  try { report = await evidence.recover(scopeFor(traceId), knowledge, audit); }
-  finally { audit.close(); evidence.close(); }
+  const report = await recoverReadonlyLookup(path, scopeFor(traceId), knowledge);
   const after = counts(path);
   assert.deepEqual(after, before, "recovery changed row counts");
   assert.deepEqual(snapshot(path), rowsBefore, "recovery changed logical row contents");
@@ -186,9 +184,36 @@ function child(args, crashPoint) {
   });
 }
 
+async function checkMissingStorage(root) {
+  const scope = scopeFor("missing-fixture-trace");
+  const absent = join(root, "absent.db");
+  const expected = { decision: "NOT_ACCEPTED", reason: "EVIDENCE_UNREADABLE", traceId: scope.traceId };
+  assert.deepEqual(await recoverReadonlyLookup(absent, scope, "confirmed_read_only"), expected);
+  assert.equal(existsSync(absent), false, "reader created missing DB");
+  assert.deepEqual(await recoverReadonlyLookup(absent, scope, "unknown"),
+    { decision: "NOT_ACCEPTED", reason: "EFFECT_UNKNOWN", traceId: scope.traceId });
+  assert.equal(existsSync(absent), false);
+  for (const [name, ddl] of [
+    ["no-audit", "CREATE TABLE lookup_evidence(trace_id TEXT PRIMARY KEY,payload TEXT NOT NULL)"],
+    ["no-projection", "CREATE TABLE agent_audit_events(seq INTEGER PRIMARY KEY,event_id TEXT,trace_id TEXT,payload TEXT)"]
+  ]) {
+    const path = join(root, name + ".db");
+    const writer = new DatabaseSync(path);
+    try {
+      writer.exec(ddl);
+      const schema = () => writer.prepare("SELECT name,sql FROM sqlite_schema ORDER BY name").all();
+      const before = schema();
+      assert.deepEqual(await recoverReadonlyLookup(path, scope, "confirmed_read_only"), expected);
+      assert.deepEqual(schema(), before, "reader changed schema");
+    } finally { writer.close(); }
+  }
+  console.log("Day 118 missing storage: no DB creation or schema initialization.");
+}
+
 export async function runCrashMatrix() {
   const root = await mkdtemp(join(tmpdir(), "agent-day117-"));
   try {
+    await checkMissingStorage(root);
     for (const [point, expected] of [
       ["A", { audit: 0, evidence: 0 }],
       ["B", { audit: 1, evidence: 0 }],

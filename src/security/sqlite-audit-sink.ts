@@ -1,7 +1,7 @@
 import { DatabaseSync } from "node:sqlite";
 import type { AuditEvent, AuditSink } from "./audit-log.js";
 
-type AuditRow = { event_id: string; trace_id: string | null; payload: string };
+export type AuditRow = { event_id: string; trace_id: string | null; payload: string };
 
 function validEvent(value: unknown): value is AuditEvent {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
@@ -17,7 +17,7 @@ function validEvent(value: unknown): value is AuditEvent {
     ["allowed", "denied", "executed", "failed"].includes(e.outcome as string);
 }
 
-function decode(row: AuditRow): AuditEvent {
+export function decodeAuditRow(row: AuditRow): AuditEvent {
   const value: unknown = JSON.parse(row.payload);
   if (!validEvent(value) || value.id !== row.event_id ||
       (value.traceId ?? null) !== row.trace_id) throw new Error("INVALID_AUDIT_ROW");
@@ -61,14 +61,14 @@ export class SQLiteAuditSink implements AuditSink {
   async list(): Promise<AuditEvent[]> {
     return (this.db.prepare(
       "SELECT event_id, trace_id, payload FROM agent_audit_events ORDER BY seq"
-    ).all() as AuditRow[]).map(decode);
+    ).all() as AuditRow[]).map(decodeAuditRow);
   }
 
   async listByTrace(traceId: string): Promise<AuditEvent[]> {
     if (!traceId.trim()) throw new Error("INVALID_TRACE_ID");
     return (this.db.prepare(
       "SELECT event_id, trace_id, payload FROM agent_audit_events WHERE trace_id = ? ORDER BY seq"
-    ).all(traceId) as AuditRow[]).map(decode);
+    ).all(traceId) as AuditRow[]).map(decodeAuditRow);
   }
 
   close(): void { this.db.close(); }

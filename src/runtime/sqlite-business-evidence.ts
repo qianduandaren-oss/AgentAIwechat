@@ -64,26 +64,37 @@ export class SQLiteBusinessEvidence {
   }
 
   async recover(scope: LookupScope, knowledge: RecoveryKnowledge, auditSink: SQLiteAuditSink): Promise<LookupReport> {
-    const hold = (reason: string): LookupReport => ({ decision: "NOT_ACCEPTED", reason, traceId: scope.traceId });
-    if (knowledge !== "confirmed_read_only") return hold("EFFECT_UNKNOWN");
-    if (!validScope(scope)) return hold("INVALID_SCOPE");
-    try {
-      const row = this.db.prepare("SELECT payload FROM lookup_evidence WHERE trace_id = ?").get(scope.traceId) as { payload: string } | undefined;
-      if (!row) return hold("EVIDENCE_MISSING");
-      const e = obj(JSON.parse(row.payload));
-      const s = obj(e?.scope);
-      if (!e || e.schema !== 1 || s?.traceId !== scope.traceId ||
-          s.policyVersion !== scope.policyVersion || s.resourceVersion !== scope.resourceVersion ||
-          !samePolicy(s.policy, scope.policy) || !nonempty(e.auditId) || !nonempty(e.text) ||
-          !Array.isArray(e.messages) || e.messages.length !== 2 ||
-          !message(e.messages[0], "assistant") || !message(e.messages[1], "tool")) return hold("EVIDENCE_MISMATCH");
-      const audit = await auditSink.listByTrace(scope.traceId);
-      if (audit.length !== 1 || audit[0].id !== e.auditId) return hold("AUDIT_MISSING_OR_MISMATCH");
-      const run: LookupRunEvidence = { status: "completed", result: {
-        text: e.text, messages: [e.messages[0], e.messages[1]],
-        trajectory: { goal: scope.policy.goal }, trace: { traceId: scope.traceId }
-      } };
-      return verifyFreshLookup(run, audit, scope.policy);
-    } catch { return hold("EVIDENCE_UNREADABLE"); }
+    return verifyStoredLookup(scope, knowledge,
+      () => this.db.prepare("SELECT payload FROM lookup_evidence WHERE trace_id = ?").get(scope.traceId) as { payload: string } | undefined,
+      () => auditSink.listByTrace(scope.traceId));
   }
+}
+
+/** Shared decoder and verifier; caller controls the storage/read boundary. */
+export async function verifyStoredLookup(
+  scope: LookupScope, knowledge: RecoveryKnowledge,
+  readProjection: () => { payload: string } | undefined,
+  readAudit: () => readonly AuditEvent[] | Promise<readonly AuditEvent[]>
+): Promise<LookupReport> {
+  const hold = (reason: string): LookupReport => ({ decision: "NOT_ACCEPTED", reason, traceId: scope.traceId });
+  if (knowledge !== "confirmed_read_only") return hold("EFFECT_UNKNOWN");
+  if (!validScope(scope)) return hold("INVALID_SCOPE");
+  try {
+    const row = readProjection();
+    if (!row) return hold("EVIDENCE_MISSING");
+    const e = obj(JSON.parse(row.payload));
+    const s = obj(e?.scope);
+    if (!e || e.schema !== 1 || s?.traceId !== scope.traceId ||
+        s.policyVersion !== scope.policyVersion || s.resourceVersion !== scope.resourceVersion ||
+        !samePolicy(s.policy, scope.policy) || !nonempty(e.auditId) || !nonempty(e.text) ||
+        !Array.isArray(e.messages) || e.messages.length !== 2 ||
+        !message(e.messages[0], "assistant") || !message(e.messages[1], "tool")) return hold("EVIDENCE_MISMATCH");
+    const audit = await readAudit();
+    if (audit.length !== 1 || audit[0].id !== e.auditId) return hold("AUDIT_MISSING_OR_MISMATCH");
+    const run: LookupRunEvidence = { status: "completed", result: {
+      text: e.text, messages: [e.messages[0], e.messages[1]],
+      trajectory: { goal: scope.policy.goal }, trace: { traceId: scope.traceId }
+    } };
+    return verifyFreshLookup(run, audit, scope.policy);
+  } catch { return hold("EVIDENCE_UNREADABLE"); }
 }

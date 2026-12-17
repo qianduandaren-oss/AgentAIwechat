@@ -1589,3 +1589,7 @@ The existing Day 99 composite regression supplies the Day 107 fixture inputs onl
 ### Day 117 — process crash and negative recovery replay (synthetic NO_GO)
 
 [Crash matrix](docs/day117-noon-process-crash.md) and [replay verification](docs/day117-evening-recovery-replay.md). Run `npm run test:day117-crash` or `npm run test:runtime-integration`. Four disposable writer SIGKILL barriers, nine negative persistent-evidence variants, replay and logical row-content checks. No remote effect, cryptographic integrity, OS read-only recovery, or production authorization claim.
+
+### Day 118 — read-only evidence snapshots (synthetic NO_GO)
+
+[Read-only recovery](docs/day118-noon-readonly-recovery.md) and [snapshot regression](docs/day118-evening-snapshot-consistency.md). Run `npm run test:day117-crash` or `npm run test:runtime-integration`. Shared transaction helper, WAL interleaving, write denial and rollback tests; legacy writable recovery remains. No OS isolation, independent provenance or current authorization claim.

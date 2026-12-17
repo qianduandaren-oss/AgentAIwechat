@@ -7,10 +7,10 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { DatabaseSync } from "node:sqlite";
-import { SQLiteAuditSink } from "../dist/security/sqlite-audit-sink.js";
-import { SQLiteBusinessEvidence } from "../dist/runtime/sqlite-business-evidence.js";
+import { SQLiteAuditSink, decodeAuditRow } from "../dist/security/sqlite-audit-sink.js";
+import { SQLiteBusinessEvidence, verifyStoredLookup } from "../dist/runtime/sqlite-business-evidence.js";
 import { policy } from "../dist/demos/lookup-fixture.js";
-import { recoverReadonlyLookup } from "../dist/runtime/sqlite-evidence-reader.js";
+import { recoverReadonlyLookup, readLookupSnapshot } from "../dist/runtime/sqlite-evidence-reader.js";
 
 const self = fileURLToPath(import.meta.url);
 const scopeFor = traceId => ({
@@ -184,6 +184,99 @@ function child(args, crashPoint) {
   });
 }
 
+// Day 118: use only the disposable D fixture. Interleave real SQLite connections
+// synchronously at the second SELECT, not via timing or a production callback.
+async function verifySnapshotBoundary(path, traceId) {
+  const writer = new DatabaseSync(path);
+  const reader = new DatabaseSync(path, { readOnly: true });
+  try {
+    assert.equal(writer.prepare("PRAGMA journal_mode").get().journal_mode, "wal");
+    const before = snapshot(path);
+    const schema = () => writer.prepare("SELECT name,sql FROM sqlite_schema ORDER BY name").all();
+    const oldSchema = schema();
+    for (const sql of [
+      "INSERT INTO lookup_evidence(trace_id,payload) VALUES ('day118-probe','{}')",
+      "UPDATE lookup_evidence SET payload = '{}'",
+      "DELETE FROM agent_audit_events",
+      "CREATE TABLE day118_probe(n INTEGER)"
+    ]) {
+      assert.throws(() => reader.exec(sql), /readonly|read-only/i, sql);
+    }
+    assert.deepEqual(snapshot(path), before);
+    assert.deepEqual(schema(), oldSchema);
+    const baseline = readLookupSnapshot(reader, traceId);
+    assert.ok(baseline.projection);
+    assert.equal(baseline.audit.length, 1);
+    const oldProjection = baseline.projection.payload;
+    const oldAudit = baseline.audit[0];
+    const nextProjection = JSON.parse(oldProjection);
+    const nextAudit = JSON.parse(oldAudit.payload);
+    nextAudit.id += "-day118";
+    nextProjection.auditId = nextAudit.id;
+    nextProjection.text = "deliberately invalid fixture answer";
+    const updateProjection = writer.prepare("UPDATE lookup_evidence SET payload=? WHERE trace_id=?");
+    const updateAudit = writer.prepare("UPDATE agent_audit_events SET event_id=?,payload=? WHERE trace_id=?");
+    function replace(projection, eventId, payload) {
+      writer.exec("BEGIN IMMEDIATE");
+      try {
+        assert.equal(Number(updateProjection.run(projection, traceId).changes), 1);
+        assert.equal(Number(updateAudit.run(eventId, payload, traceId).changes), 1);
+        writer.exec("COMMIT");
+      } catch (error) { writer.exec("ROLLBACK"); throw error; }
+    }
+    let commits = 0;
+    let projectionRead = false;
+    const interleaved = {
+      exec: sql => reader.exec(sql),
+      prepare(sql) {
+        if (sql.includes("FROM agent_audit_events")) {
+          assert.equal(projectionRead, true, "projection must be read before writer commits");
+          assert.equal(commits++, 0);
+          replace(JSON.stringify(nextProjection), nextAudit.id, JSON.stringify(nextAudit));
+        }
+        const stmt = reader.prepare(sql);
+        if (sql.includes("FROM lookup_evidence")) return {
+          get(...args) {
+            const result = stmt.get(...args);
+            projectionRead = true;
+            return result;
+          }
+        };
+        return stmt;
+      }
+    };
+    try {
+      const pinned = readLookupSnapshot(interleaved, traceId);
+      assert.equal(commits, 1);
+      assert.deepEqual(pinned, baseline, "reader mixed snapshot versions");
+      const scope = scopeFor(traceId);
+      const oldReport = await verifyStoredLookup(scope, "confirmed_read_only",
+        () => pinned.projection, () => pinned.audit.map(decodeAuditRow));
+      assert.equal(oldReport.reason, "FRESH_LOOKUP_VERIFIED");
+      const fresh = readLookupSnapshot(reader, traceId);
+      assert.equal(fresh.projection.payload, JSON.stringify(nextProjection));
+      assert.equal(fresh.audit[0].event_id, nextAudit.id);
+      const newReport = await recoverReadonlyLookup(path, scope, "confirmed_read_only");
+      assert.equal(newReport.decision, "NOT_ACCEPTED");
+      assert.equal(newReport.reason, "ANSWER_MISMATCH");
+    } finally {
+      if (commits) replace(oldProjection, oldAudit.event_id, oldAudit.payload);
+    }
+    assert.deepEqual(snapshot(path), before);
+    assert.equal((await recoverReadonlyLookup(path, scopeFor(traceId), "confirmed_read_only")).decision, "ACCEPTED");
+    // A failed second SELECT must roll back the transaction on the same reader.
+    assert.throws(() => readLookupSnapshot({
+      exec: sql => reader.exec(sql),
+      prepare(sql) {
+        if (sql.includes("FROM agent_audit_events")) throw new Error("fixture read failure");
+        return reader.prepare(sql);
+      }
+    }, traceId), /fixture read failure/);
+    assert.deepEqual(readLookupSnapshot(reader, traceId), baseline);
+    console.log("Day 118 snapshot: four write denials, pinned and fresh snapshots, rollback and restored control passed.");
+  } finally { reader.close(); writer.close(); }
+}
+
 async function checkMissingStorage(root) {
   const scope = scopeFor("missing-fixture-trace");
   const absent = join(root, "absent.db");
@@ -239,6 +332,7 @@ export async function runCrashMatrix() {
         assert.equal(unknown.report.reason, "EFFECT_UNKNOWN");
         assert.deepEqual(unknown.before, expected);
         await verifyNegativeReplay(path, stopped.traceId, recover);
+        await verifySnapshotBoundary(path, stopped.traceId);
       }
       assert.deepEqual(counts(path), expected);
       console.log("Day 117 " + point + ": SIGKILL; " + first.report.reason + "; replay stable");

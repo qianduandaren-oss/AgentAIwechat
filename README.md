@@ -1593,3 +1593,7 @@ The existing Day 99 composite regression supplies the Day 107 fixture inputs onl
 ### Day 118 — read-only evidence snapshots (synthetic NO_GO)
 
 [Read-only recovery](docs/day118-noon-readonly-recovery.md) and [snapshot regression](docs/day118-evening-snapshot-consistency.md). Run `npm run test:day117-crash` or `npm run test:runtime-integration`. Shared transaction helper, WAL interleaving, write denial and rollback tests; legacy writable recovery remains. No OS isolation, independent provenance or current authorization claim.
+
+### Day 119 — anchored lookup evidence and Week 17 checkpoint (synthetic NO_GO)
+
+[Anchor design](docs/day119-morning-independent-evidence-anchor.md), [anchored recovery](docs/day119-noon-anchored-recovery.md), [provenance regression and checkpoint](docs/day119-evening-week17-checkpoint.md). Run `npm run test:day117-crash` or `npm run test:runtime-integration`. Coherent rewrite and logical rollback regression; fixed independent lab head, not actual attestation or durable anti-rollback. Production NO_GO.

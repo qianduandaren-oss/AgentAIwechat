@@ -1,6 +1,9 @@
 // Day 117: kill only the disposable writer we spawned, never an existing PID.
 import assert from "node:assert/strict";
 import { fork } from "node:child_process";
+import { recoverAnchoredLookup, hashLookupSnapshot } from "../dist/runtime/sqlite-anchored-evidence-reader.js";
+import { createHash } from "node:crypto";
+
 import { mkdtemp, rm } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -277,6 +280,55 @@ async function verifySnapshotBoundary(path, traceId) {
   } finally { reader.close(); writer.close(); }
 }
 
+
+// Day 119: a separate test authority pins the untouched D snapshot before any
+// adversarial mutations. Never derive the expected digest during recovery.
+async function verifyAnchorBoundary(path, traceId) {
+  const scope = scopeFor(traceId);
+  const db = new DatabaseSync(path, { readOnly: true });
+  let captured;
+  try { captured = readLookupSnapshot(db, traceId); }
+  finally { db.close(); }
+  const original = snapshot(path);
+  const digest = createHash("sha256").update(JSON.stringify([
+    "agent.lookup.snapshot.v1", traceId, captured.projection.payload,
+    captured.audit.map(row => [row.event_id, row.trace_id, row.payload])
+  ]), "utf8").digest("hex");
+  assert.equal(hashLookupSnapshot(traceId, captured), digest);
+  const now = 1800000000000;
+  const head = Object.freeze({
+    purpose: "synthetic_lookup_review", traceId,
+    policyVersion: scope.policyVersion, resourceVersion: scope.resourceVersion,
+    revision: 2, sha256: digest, notBefore: now - 1000, expiresAt: now + 1000
+  });
+  const candidate = { ...head };
+  assert.deepEqual(await recoverAnchoredLookup(path, scope, "confirmed_read_only", candidate, head, now),
+    { decision: "ACCEPTED", reason: "FRESH_LOOKUP_VERIFIED", traceId });
+  for (const [c, h, clock, expected] of [
+    [undefined, head, now, "ANCHOR_MISSING"],
+    [candidate, undefined, now, "ANCHOR_MISSING"],
+    [{ ...candidate, purpose: "production" }, head, now, "ANCHOR_INVALID"],
+    [{ ...candidate, revision: 1 }, head, now, "ANCHOR_REVISION_MISMATCH"],
+    [{ ...candidate, revision: 3 }, head, now, "ANCHOR_REVISION_MISMATCH"],
+    [{ ...candidate, policyVersion: "other" }, head, now, "ANCHOR_SCOPE_MISMATCH"],
+    [{ ...candidate, sha256: "0".repeat(64) }, head, now, "ANCHOR_PIN_MISMATCH"],
+    [{ ...candidate, expiresAt: now + 2000 }, head, now, "ANCHOR_PIN_MISMATCH"],
+    [candidate, head, head.expiresAt, "ANCHOR_OUTSIDE_VALIDITY"],
+    [candidate, head, head.notBefore - 1, "ANCHOR_OUTSIDE_VALIDITY"]
+  ]) {
+    assert.deepEqual(await recoverAnchoredLookup(path, scope, "confirmed_read_only", c, h, clock),
+      { decision: "NOT_ACCEPTED", reason: expected, traceId });
+  }
+  assert.deepEqual(await recoverAnchoredLookup(path + ".absent", scope, "unknown", undefined, undefined, now),
+    { decision: "NOT_ACCEPTED", reason: "EFFECT_UNKNOWN", traceId });
+  assert.equal(existsSync(path + ".absent"), false);
+  assert.deepEqual(await recoverAnchoredLookup(path + ".absent", scope, "confirmed_read_only", candidate, head, now),
+    { decision: "NOT_ACCEPTED", reason: "EVIDENCE_UNREADABLE", traceId });
+  assert.equal(existsSync(path + ".absent"), false);
+  assert.deepEqual(snapshot(path), original);
+  console.log("Day 119 anchor: positive, metadata/validity, UNKNOWN, absent DB and unchanged rows passed.");
+}
+
 async function checkMissingStorage(root) {
   const scope = scopeFor("missing-fixture-trace");
   const absent = join(root, "absent.db");
@@ -333,6 +385,7 @@ export async function runCrashMatrix() {
         assert.deepEqual(unknown.before, expected);
         await verifyNegativeReplay(path, stopped.traceId, recover);
         await verifySnapshotBoundary(path, stopped.traceId);
+        await verifyAnchorBoundary(path, stopped.traceId);
       }
       assert.deepEqual(counts(path), expected);
       console.log("Day 117 " + point + ": SIGKILL; " + first.report.reason + "; replay stable");

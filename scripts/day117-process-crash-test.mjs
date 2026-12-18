@@ -327,6 +327,63 @@ async function verifyAnchorBoundary(path, traceId) {
   assert.equal(existsSync(path + ".absent"), false);
   assert.deepEqual(snapshot(path), original);
   console.log("Day 119 anchor: positive, metadata/validity, UNKNOWN, absent DB and unchanged rows passed.");
+  // Simulate two independently pinned revisions on the disposable fixture.
+  // Revision 1 is the original captured bytes; revision 2 is a later coherent
+  // event update. This is logical snapshot rollback, not a file/WAL restore.
+  const previous = Object.freeze({ ...head, revision: 1 });
+  const writer = new DatabaseSync(path);
+  const oldRow = captured.audit[0];
+  const oldPayload = captured.projection.payload;
+  const nextEvent = JSON.parse(oldRow.payload);
+  nextEvent.timestamp += 1;
+  const newerAudit = { ...oldRow, payload: JSON.stringify(nextEvent) };
+  const newer = { projection: captured.projection, audit: [newerAudit] };
+  const current = Object.freeze({ ...head, sha256: hashLookupSnapshot(traceId, newer) });
+  const replace = (projection, row) => {
+    writer.exec("BEGIN IMMEDIATE");
+    try {
+      assert.equal(Number(writer.prepare("UPDATE lookup_evidence SET payload=? WHERE trace_id=?").run(projection, traceId).changes), 1);
+      assert.equal(Number(writer.prepare("UPDATE agent_audit_events SET event_id=?,payload=? WHERE trace_id=?").run(row.event_id, row.payload, traceId).changes), 1);
+      writer.exec("COMMIT");
+    } catch (error) { writer.exec("ROLLBACK"); throw error; }
+  };
+  const check = async (c, h, expected, knowledge = "confirmed_read_only") => {
+    const before = snapshot(path);
+    const first = await recoverAnchoredLookup(path, scope, knowledge, c, h, now);
+    const second = await recoverAnchoredLookup(path, scope, knowledge, c, h, now);
+    assert.deepEqual(first, second);
+    assert.deepEqual(first, { decision: expected === "FRESH_LOOKUP_VERIFIED" ? "ACCEPTED" : "NOT_ACCEPTED", reason: expected, traceId });
+    assert.deepEqual(snapshot(path), before);
+  };
+  try {
+    // Original bytes really are valid with their original pin.
+    await check(previous, previous, "FRESH_LOOKUP_VERIFIED");
+    replace(oldPayload, newerAudit);
+    assert.equal((await recoverReadonlyLookup(path, scope, "confirmed_read_only")).decision, "ACCEPTED");
+    await check(candidate, head, "ANCHOR_DIGEST_MISMATCH");
+    // Lab authority explicitly designates the next revision before rollback.
+    await check(current, current, "FRESH_LOOKUP_VERIFIED");
+    const rewritten = { ...nextEvent, id: nextEvent.id + "-day119" };
+    const projection = JSON.parse(oldPayload);
+    projection.auditId = rewritten.id;
+    replace(JSON.stringify(projection), { ...newerAudit, event_id: rewritten.id, payload: JSON.stringify(rewritten) });
+    assert.equal((await recoverReadonlyLookup(path, scope, "confirmed_read_only")).decision, "ACCEPTED");
+    await check(current, current, "ANCHOR_DIGEST_MISMATCH");
+    replace(oldPayload, oldRow);
+    assert.equal((await recoverReadonlyLookup(path, scope, "confirmed_read_only")).decision, "ACCEPTED");
+    await check(previous, current, "ANCHOR_REVISION_MISMATCH");
+    await check(current, current, "ANCHOR_DIGEST_MISMATCH");
+    // Explicit limitation: rolling back the trust source as well defeats this lab.
+    await check(previous, previous, "FRESH_LOOKUP_VERIFIED");
+    replace(oldPayload, newerAudit);
+    await check(current, current, "EFFECT_UNKNOWN", "unknown");
+    await check(current, current, "FRESH_LOOKUP_VERIFIED");
+  } finally {
+    try { replace(oldPayload, oldRow); } finally { writer.close(); }
+  }
+  assert.deepEqual(snapshot(path), original);
+  console.log("Day 119 provenance: coherent rewrites, logical rollback, rolled-back trust control, UNKNOWN and restored rows passed.");
+
 }
 
 async function checkMissingStorage(root) {

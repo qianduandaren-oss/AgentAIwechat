@@ -5,3 +5,8 @@
 .env.*
 !.env.example
 /tmp/day116-audit-*.db*
+# Disposable SQLite recovery fixture (not source or release evidence).
+/tmp/sqlite-recovery-*.db
+/tmp/sqlite-recovery-*.db-wal
+/tmp/sqlite-recovery-*.db-shm
+/tmp/sqlite-recovery-*.db-journal

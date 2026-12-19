@@ -45,6 +45,14 @@ jobs:
           result=$?
           cat reports/baseline/gate-report.json
           exit "$result"
+      - name: Model routing fixture diagnostic (separate from baseline)
+        if: ${{ !cancelled() }}
+        run: |
+          if [ -f dist/demos/model-routing-integration-test.js ]; then
+            node dist/demos/model-routing-integration-test.js
+          else
+            echo "Routing diagnostic unavailable: build output missing"
+          fi
       - name: Upload structured evidence (not release authorization)
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4

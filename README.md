@@ -1597,3 +1597,7 @@ The existing Day 99 composite regression supplies the Day 107 fixture inputs onl
 ### Day 119 — anchored lookup evidence and Week 17 checkpoint (synthetic NO_GO)
 
 [Anchor design](docs/day119-morning-independent-evidence-anchor.md), [anchored recovery](docs/day119-noon-anchored-recovery.md), [provenance regression and checkpoint](docs/day119-evening-week17-checkpoint.md). Run `npm run test:day117-crash` or `npm run test:runtime-integration`. Coherent rewrite and logical rollback regression; fixed independent lab head, not actual attestation or durable anti-rollback. Production NO_GO.
+
+### Day 120 — traceable baseline and gap closure (candidate only, production NO_GO)
+
+[Acceptance inventory](docs/day120-morning-acceptance-inventory.md) and [gap closure](docs/day120-evening-acceptance-gap-closure.md). Verified code SHA fc3a085: seven baseline commands passed, evidenceValid=true, CANDIDATE_PASS, publishAuthorized=false (Baseline Evidence #50473476675). Fixture readiness/permission correction and four stale generated files removed; no production policy change. The documentation commit is not covered by the prior SHA's report. Historical generated-file inventory and independent trust/real provider remain open.

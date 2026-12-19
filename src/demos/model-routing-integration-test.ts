@@ -64,11 +64,13 @@ const economy = new SequenceProvider([
 ]);
 
 // Regression: the historical fixture was rejected before any model call.
+const invalidPrimary = new SequenceProvider([]);
+const invalidEconomy = new SequenceProvider([]);
 const invalid = config();
 invalid.agent.maxSteps = 4;
 let readinessRejected = false;
 try {
-  new ProductionAgentRuntime(primary, registry(), { runtimeConfig: invalid });
+  new ProductionAgentRuntime(invalidPrimary, registry(), { runtimeConfig: invalid, economyProvider: invalidEconomy });
 } catch (error) {
   assert(error instanceof Error && error.message.includes("model_call_budget_too_low"),
     "historical fixture must fail the unchanged readiness contract");
@@ -76,7 +78,7 @@ try {
   console.log("Historical fixture rejected: model_call_budget_too_low");
 }
 assert(readinessRejected, "invalid fixture must be rejected");
-assert(primary.requests.length === 0 && economy.requests.length === 0,
+assert(invalidPrimary.requests.length === 0 && invalidEconomy.requests.length === 0,
   "readiness rejection must not invoke providers");
 
 const runtime = new ProductionAgentRuntime(primary, registry(), {

@@ -24,8 +24,12 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
+      - name: Source snapshot before installation
+        run: git status --porcelain --untracked-files=all | sed -n '1,40p'
       - name: Install locked dependencies
         run: npm ci --include=dev --ignore-scripts --no-audit --no-fund
+      - name: Source snapshot after installation
+        run: git status --porcelain --untracked-files=all | sed -n '1,40p'
       - name: Regression gate fixture tests
         run: npm run test:baseline
       - name: Execute fixed seven-check baseline
@@ -34,6 +38,8 @@ jobs:
         if: ${{ !cancelled() }}
         run: |
           mkdir -p reports/baseline
+          git status --porcelain --untracked-files=all | sed -n '1,40p'
+          if [ -f reports/baseline/baseline-report.json ]; then cat reports/baseline/baseline-report.json; fi
           set +e
           node scripts/regression-gate.mjs > reports/baseline/gate-report.json
           result=$?

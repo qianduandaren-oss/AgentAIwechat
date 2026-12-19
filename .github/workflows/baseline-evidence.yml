@@ -1,0 +1,51 @@
+name: Baseline Evidence
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  baseline:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      NODE_ENV: test
+      LLM_PROVIDER: mock
+      RECOVERY_DEPLOYMENT_MODE: isolated_lab
+      npm_config_ignore_scripts: "true"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install locked dependencies
+        run: npm ci --include=dev --ignore-scripts --no-audit --no-fund
+      - name: Regression gate fixture tests
+        run: npm run test:baseline
+      - name: Execute fixed seven-check baseline
+        run: npm run baseline
+      - name: Evaluate report against checkout
+        if: ${{ !cancelled() }}
+        run: |
+          mkdir -p reports/baseline
+          set +e
+          node scripts/regression-gate.mjs > reports/baseline/gate-report.json
+          result=$?
+          cat reports/baseline/gate-report.json
+          exit "$result"
+      - name: Upload structured evidence (not release authorization)
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: baseline-${{ github.sha }}-${{ github.run_attempt }}
+          path: |
+            reports/baseline/baseline-report.json
+            reports/baseline/gate-report.json
+          if-no-files-found: error
+          retention-days: 30

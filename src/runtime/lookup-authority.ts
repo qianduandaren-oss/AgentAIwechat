@@ -80,8 +80,10 @@ export async function recoverWithLookupAuthority(
   candidate: LookupAnchor | undefined, authority: LookupAuthority | undefined,
   timeoutMs: number, clock: () => number = Date.now
 ): Promise<LookupReport> {
+  // Pin rejection identity before the asynchronous authority call as well.
+  const traceId = scope.traceId;
   const hold = (reason: string): LookupReport =>
-    ({ decision: "NOT_ACCEPTED", reason, traceId: scope.traceId });
+    ({ decision: "NOT_ACCEPTED", reason, traceId });
   if (knowledge !== "confirmed_read_only") return hold("EFFECT_UNKNOWN");
   if (!authority) return hold("AUTHORITY_MISSING");
   if (!integer(timeoutMs) || timeoutMs < 1 || timeoutMs > 30_000)

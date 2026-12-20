@@ -1601,3 +1601,7 @@ The existing Day 99 composite regression supplies the Day 107 fixture inputs onl
 ### Day 120 — traceable baseline and gap closure (candidate only, production NO_GO)
 
 [Acceptance inventory](docs/day120-morning-acceptance-inventory.md) and [gap closure](docs/day120-evening-acceptance-gap-closure.md). Verified code SHA fc3a085: seven baseline commands passed, evidenceValid=true, CANDIDATE_PASS, publishAuthorized=false (Baseline Evidence #50473476675). Fixture readiness/permission correction and four stale generated files removed; no production policy change. The documentation commit is not covered by the prior SHA's report. Historical generated-file inventory and independent trust/real provider remain open.
+
+### Day 121 — independent authority port and failure regression (synthetic NO_GO)
+
+[Authority contract](docs/day121-morning-independent-authority-contract.md) and [failure regression](docs/day121-evening-authority-failure-regression.md). Run `npm run test:day117-crash` or `npm run test:runtime-integration`. Bounded caller wait, pinned scope/candidate and report identity, positive SQL spy control, timeout with late resolve/reject, no SQL on authority rejection. Legacy recovery entry points remain; no authentication, persistent anti-rollback, actual remote service or production authorization claim.

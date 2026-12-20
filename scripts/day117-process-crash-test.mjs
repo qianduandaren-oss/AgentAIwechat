@@ -365,6 +365,105 @@ async function verifyAnchorBoundary(path, traceId) {
   assert.deepEqual(snapshot(path), original);
   console.log("Day 121 authority port: positive, eight negative cases and unchanged rows passed.");
 
+  // Day 121 evening: observe actual SQL entry, not only missing-file side effects.
+  // The prototype spy is confined to this sequential disposable fixture.
+  const originalExec = DatabaseSync.prototype.exec;
+  const originalPrepare = DatabaseSync.prototype.prepare;
+  let sqlCalls = 0;
+  DatabaseSync.prototype.exec = function (...args) {
+    sqlCalls++;
+    return originalExec.apply(this, args);
+  };
+  DatabaseSync.prototype.prepare = function (...args) {
+    sqlCalls++;
+    return originalPrepare.apply(this, args);
+  };
+  try {
+    const hold = reason => ({ decision: "NOT_ACCEPTED", reason, traceId });
+    const accepted = { decision: "ACCEPTED", reason: "FRESH_LOOKUP_VERIFIED", traceId };
+    // Positive control proves that the spy observes the shared reader.
+    assert.deepEqual(await runAuthority(path, authority), accepted);
+    assert.ok(sqlCalls > 0);
+    sqlCalls = 0;
+    for (const [adapter, knowledge, c, clock, reason] of [
+      [observedAuthority, "unknown", candidate, () => now, "EFFECT_UNKNOWN"],
+      [undefined, "confirmed_read_only", candidate, () => now, "AUTHORITY_MISSING"],
+      [{ async getHead() { throw Error("offline"); } }, "confirmed_read_only", candidate, () => now, "AUTHORITY_UNAVAILABLE"],
+      [{ async getHead() { return {}; } }, "confirmed_read_only", candidate, () => now, "AUTHORITY_HEAD_INVALID"],
+      [{ async getHead() { return { ...head, resourceVersion: "other" }; } }, "confirmed_read_only", candidate, () => now, "ANCHOR_SCOPE_MISMATCH"],
+      [authority, "confirmed_read_only", { ...candidate, revision: 1 }, () => now, "ANCHOR_REVISION_MISMATCH"],
+      [authority, "confirmed_read_only", candidate, () => head.expiresAt, "ANCHOR_OUTSIDE_VALIDITY"],
+      [authority, "confirmed_read_only", candidate, () => NaN, "AUTHORITY_HEAD_INVALID"],
+      [authority, "confirmed_read_only", candidate, () => { throw Error("clock"); }, "AUTHORITY_HEAD_INVALID"]
+    ]) {
+      assert.deepEqual(await runAuthority(path, adapter, knowledge, c, clock), hold(reason));
+      assert.equal(sqlCalls, 0);
+    }
+    assert.deepEqual(await recoverWithLookupAuthority(path, scope, "confirmed_read_only",
+      candidate, authority, 0, () => now), hold("AUTHORITY_DEADLINE_INVALID"));
+    assert.equal(sqlCalls, 0);
+    assert.equal(calls, 1);
+
+    // Control the settlement order: the adapter ignores abort until the
+    // caller has returned TIMEOUT; then resolve OR reject the same promise.
+    for (const late of ["resolve", "reject"]) {
+      let settle, rejectLate, signalSeen, requested = 0, aborts = 0, clocks = 0;
+      const pending = new Promise((resolve, reject) => { settle = resolve; rejectLate = reject; });
+      const mutableScope = { ...scope, policy: { ...scope.policy } };
+      const slow = { getHead(request, signal) {
+        requested++;
+        signalSeen = signal;
+        signal.addEventListener("abort", () => { aborts++; }, { once: true });
+        mutableScope.traceId = "changed-during-wait";
+        return pending;
+      }};
+      let watchdog;
+      try {
+        const result = await Promise.race([
+          recoverWithLookupAuthority(path, mutableScope, "confirmed_read_only",
+            candidate, slow, 25, () => { clocks++; return now; }),
+          new Promise((_, reject) => {
+            watchdog = setTimeout(() => reject(Error("authority deadline watchdog")), 2000);
+          })
+        ]);
+        assert.deepEqual(result, hold("AUTHORITY_TIMEOUT"));
+        assert.equal(signalSeen.aborted, true);
+        assert.equal(aborts, 1);
+        assert.equal(requested, 1);
+        assert.equal(clocks, 0);
+        assert.equal(sqlCalls, 0);
+        if (late === "resolve") settle({ ...head });
+        else rejectLate(Error("late rejection"));
+        await new Promise(resolve => setImmediate(resolve));
+        assert.deepEqual(result, hold("AUTHORITY_TIMEOUT"));
+        assert.equal(requested, 1);
+        assert.equal(clocks, 0);
+        assert.equal(sqlCalls, 0);
+      } finally {
+        clearTimeout(watchdog);
+        settle(head);
+      }
+    }
+
+    // Mutation during await cannot replace the pinned ordinary data inputs.
+    const mutableScope = { ...scope, policy: { ...scope.policy } };
+    const mutableCandidate = { ...candidate };
+    const changing = { async getHead() {
+      mutableScope.traceId = "changed";
+      mutableScope.policy.fact = "changed";
+      mutableCandidate.sha256 = "0".repeat(64);
+      return { ...head };
+    }};
+    assert.deepEqual(await recoverWithLookupAuthority(path, mutableScope,
+      "confirmed_read_only", mutableCandidate, changing, 1000, () => head.notBefore), accepted);
+    assert.ok(sqlCalls > 0);
+  } finally {
+    DatabaseSync.prototype.exec = originalExec;
+    DatabaseSync.prototype.prepare = originalPrepare;
+  }
+  assert.deepEqual(snapshot(path), original);
+  console.log("Day 121 evening authority: SQL boundary, timeout/late resolve/reject, pinned inputs and clock checks passed.");
+
   // Simulate two independently pinned revisions on the disposable fixture.
   // Revision 1 is the original captured bytes; revision 2 is a later coherent
   // event update. This is logical snapshot rollback, not a file/WAL restore.

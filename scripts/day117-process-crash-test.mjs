@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { fork } from "node:child_process";
 import { recoverAnchoredLookup, hashLookupSnapshot } from "../dist/runtime/sqlite-anchored-evidence-reader.js";
 import { createHash } from "node:crypto";
+import { createLabLookupAuthority, recoverWithLookupAuthority } from "../dist/runtime/lookup-authority.js";
 
 import { mkdtemp, rm } from "node:fs/promises";
 import { existsSync } from "node:fs";
@@ -327,6 +328,43 @@ async function verifyAnchorBoundary(path, traceId) {
   assert.equal(existsSync(path + ".absent"), false);
   assert.deepEqual(snapshot(path), original);
   console.log("Day 119 anchor: positive, metadata/validity, UNKNOWN, absent DB and unchanged rows passed.");
+
+  // Day 121 noon: independently provisioned fixture and a bounded authority port.
+  const authority = createLabLookupAuthority(head);
+  let calls = 0;
+  const observedAuthority = { async getHead(request, signal) {
+    calls++;
+    assert.deepEqual(request, {
+      purpose: "synthetic_lookup_review", traceId,
+      policyVersion: scope.policyVersion, resourceVersion: scope.resourceVersion
+    });
+    assert.equal(Object.isFrozen(request), true);
+    return authority.getHead(request, signal);
+  }};
+  const runAuthority = (dbPath, adapter, knowledge = "confirmed_read_only", c = candidate, clock = () => now) =>
+    recoverWithLookupAuthority(dbPath, scope, knowledge, c, adapter, 1000, clock);
+  assert.deepEqual(await runAuthority(path, observedAuthority),
+    { decision: "ACCEPTED", reason: "FRESH_LOOKUP_VERIFIED", traceId });
+  assert.equal(calls, 1);
+  const absent = path + ".authority-absent";
+  for (const [adapter, knowledge, c, clock, reason] of [
+    [observedAuthority, "unknown", candidate, () => now, "EFFECT_UNKNOWN"],
+    [undefined, "confirmed_read_only", candidate, () => now, "AUTHORITY_MISSING"],
+    [{ async getHead() { throw Error("fixture offline"); } }, "confirmed_read_only", candidate, () => now, "AUTHORITY_UNAVAILABLE"],
+    [{ async getHead() { return undefined; } }, "confirmed_read_only", candidate, () => now, "AUTHORITY_HEAD_INVALID"],
+    [{ async getHead() { return { ...head, sha256: "bad" }; } }, "confirmed_read_only", candidate, () => now, "AUTHORITY_HEAD_INVALID"],
+    [{ async getHead() { return { ...head, traceId: "other" }; } }, "confirmed_read_only", candidate, () => now, "ANCHOR_SCOPE_MISMATCH"],
+    [authority, "confirmed_read_only", { ...candidate, revision: 1 }, () => now, "ANCHOR_REVISION_MISMATCH"],
+    [authority, "confirmed_read_only", candidate, () => head.expiresAt, "ANCHOR_OUTSIDE_VALIDITY"]
+  ]) {
+    assert.deepEqual(await runAuthority(absent, adapter, knowledge, c, clock),
+      { decision: "NOT_ACCEPTED", reason, traceId });
+    assert.equal(existsSync(absent), false);
+  }
+  assert.equal(calls, 1, "UNKNOWN called authority");
+  assert.deepEqual(snapshot(path), original);
+  console.log("Day 121 authority port: positive, eight negative cases and unchanged rows passed.");
+
   // Simulate two independently pinned revisions on the disposable fixture.
   // Revision 1 is the original captured bytes; revision 2 is a later coherent
   // event update. This is logical snapshot rollback, not a file/WAL restore.

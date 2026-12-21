@@ -1,9 +1,0 @@
-# Day 116 evening — Recovery Outcome Verification (synthetic lab, NO_GO)
-
-2026-12-15. Existing Day 115 verifyFreshLookup is reused through a narrow structural LookupRunEvidence type; existing AgentRunResult callers remain compatible.
-
-SQLiteBusinessEvidence saves an insert-only projection after successful fresh-read verification: trace, expected policy and resource version labels, audit event ID, final text, and two paired messages. Only the synthetic fixture is supported in this exercise; do not persist real customer messages or secrets. The recovery reader accepts trusted server-owned expected scope and explicit confirmed_read_only knowledge, not a model-supplied decision, and re-runs the verifier against audit rows. Unknown, absent/mismatched evidence, revision changes, corrupt or unreadable data fail closed. No model/tool invocation from recovery.
-
-Run npm run test:day115-e2e or npm run test:runtime-integration in the established Node environment. The existing seven E2E scenarios and noon audit checks are preserved; added duplicate insert, successful reopen, unknown, missing projection, changed policy/resource revision, changed policy content, missing audit and mismatched audit ID. Reopen uses new connections and no original run input, but the same process; actual process crash/restart is NOT_RUN.
-
-Scope labels and recovery knowledge are trusted fixture inputs, not independently resolved authority or an Effect Ledger result. Audit and projection writes are separate transactions: a crash can leave audit without projection and must not trigger a replay. This does not prove provenance, immutability, authorization, exactly-once or multi-tool execution. No default runtime changes, real model calls or production authorization. Day 109–112 integration and Day 113 full baseline remain open.

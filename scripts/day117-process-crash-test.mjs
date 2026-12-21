@@ -486,9 +486,10 @@ async function verifyAnchorBoundary(path, traceId) {
     assert.equal(observedNonces.has(request.nonce), false);
     observedNonces.add(request.nonce);
     // Independently assemble the documented positional protocol.
+    const h = options.head ?? head;
     const payload = [request.domain, request.authorityId, request.keyId, request.nonce,
-      head.purpose, head.traceId, head.policyVersion, head.resourceVersion,
-      head.revision, head.sha256, head.notBefore, head.expiresAt,
+      h.purpose, h.traceId, h.policyVersion, h.resourceVersion,
+      h.revision, h.sha256, h.notBefore, h.expiresAt,
       options.issuedAt ?? now - 100, options.responseExpiresAt ?? now + 100];
     const signatureBase64 = sign(null, new TextEncoder().encode(JSON.stringify(payload)),
       options.key ?? pair.privateKey).toString("base64");
@@ -533,6 +534,73 @@ async function verifyAnchorBoundary(path, traceId) {
       assert.equal(signedSql, 0);
     }
     assert.equal(observedNonces.size, 6);
+
+    // Day 122 evening: a genuinely signed response for another request
+    // must fail even if the key, scope, digest and validity are correct.
+    const accepted = { decision: "ACCEPTED", reason: "FRESH_LOOKUP_VERIFIED", traceId };
+    const hold = reason => ({ decision: "NOT_ACCEPTED", reason, traceId });
+    let cached, nonce1, nonce2;
+    const replay = createSignedLookupAuthority(signedConfig({
+      async fetch(request) {
+        if (!cached) {
+          nonce1 = request.nonce;
+          cached = reply(request);
+        } else nonce2 = request.nonce;
+        return Uint8Array.from(cached);
+      }
+    }));
+    assert.deepEqual(await runAuthority(path, replay), accepted);
+    assert.ok(signedSql > 0);
+    signedSql = 0;
+    assert.deepEqual(await runAuthority(path, replay), hold("AUTHORITY_UNAVAILABLE"));
+    assert.notEqual(nonce1, nonce2);
+    assert.equal(signedSql, 0);
+    for (const patch of [{ traceId: "other-trace" }, { purpose: "other-purpose" },
+      { policyVersion: "other-policy" }, { resourceVersion: "other-resource" }]) {
+      // Modify BEFORE signing so the signature itself is valid.
+      assert.deepEqual(await runAuthority(path, signedAdapter({ head: { ...head, ...patch } })),
+        hold("AUTHORITY_UNAVAILABLE"));
+      assert.equal(signedSql, 0);
+    }
+    // Expiry can be crossed after the adapter checks it but before SQL.
+    for (const clock of [() => now + 100, () => now - 101]) {
+      assert.deepEqual(await runAuthority(path, signedAdapter({}), "confirmed_read_only",
+        candidate, clock), hold("AUTHORITY_RESPONSE_OUTSIDE_VALIDITY"));
+      assert.equal(signedSql, 0);
+    }
+    // Control settlement order rather than racing two wall-clock sleeps.
+    let settle, savedRequest, signalSeen, calls = 0, clocks = 0, watchdog;
+    const pending = new Promise(resolve => { settle = resolve; });
+    const late = createSignedLookupAuthority(signedConfig({
+      fetch(request, signal) {
+        calls++; savedRequest = request; signalSeen = signal;
+        return pending;
+      }
+    }));
+    try {
+      const result = await Promise.race([
+        recoverWithLookupAuthority(path, scope, "confirmed_read_only",
+          candidate, late, 25, () => { clocks++; return now; }),
+        new Promise((_, reject) => {
+          watchdog = setTimeout(() => reject(Error("signed deadline watchdog")), 2000);
+        })
+      ]);
+      assert.deepEqual(result, hold("AUTHORITY_TIMEOUT"));
+      assert.equal(signalSeen.aborted, true);
+      assert.equal(calls, 1);
+      assert.equal(clocks, 0);
+      assert.equal(signedSql, 0);
+      settle(reply(savedRequest));
+      await new Promise(resolve => setImmediate(resolve));
+      assert.deepEqual(result, hold("AUTHORITY_TIMEOUT"));
+      assert.equal(calls, 1);
+      assert.equal(clocks, 0);
+      assert.equal(signedSql, 0);
+    } finally {
+      clearTimeout(watchdog);
+      settle(new Uint8Array());
+    }
+    console.log("Day 122 evening signed adapter: replay, signed wrong scope, handoff interval and late signed reply passed.");
   } finally {
     DatabaseSync.prototype.exec = originalExec;
     DatabaseSync.prototype.prepare = originalPrepare;
@@ -576,6 +644,9 @@ async function verifyAnchorBoundary(path, traceId) {
     await check(candidate, head, "ANCHOR_DIGEST_MISMATCH");
     // Lab authority explicitly designates the next revision before rollback.
     await check(current, current, "FRESH_LOOKUP_VERIFIED");
+    assert.deepEqual(await runAuthority(path, signedAdapter({ head: current }),
+      "confirmed_read_only", current),
+      { decision: "ACCEPTED", reason: "FRESH_LOOKUP_VERIFIED", traceId });
     const rewritten = { ...nextEvent, id: nextEvent.id + "-day119" };
     const projection = JSON.parse(oldPayload);
     projection.auditId = rewritten.id;
@@ -588,6 +659,12 @@ async function verifyAnchorBoundary(path, traceId) {
     await check(current, current, "ANCHOR_DIGEST_MISMATCH");
     // Explicit limitation: rolling back the trust source as well defeats this lab.
     await check(previous, previous, "FRESH_LOOKUP_VERIFIED");
+    // A fresh nonce does not prevent a trusted signer from reissuing old data.
+    // This ACCEPTED is a negative security control, not a deployment success.
+    assert.deepEqual(await runAuthority(path, signedAdapter({ head: previous }),
+      "confirmed_read_only", previous),
+      { decision: "ACCEPTED", reason: "FRESH_LOOKUP_VERIFIED", traceId });
+    console.log("Day 122 evening: fresh signature on rolled-back revision accepted (known limitation).");
     replace(oldPayload, newerAudit);
     await check(current, current, "EFFECT_UNKNOWN", "unknown");
     await check(current, current, "FRESH_LOOKUP_VERIFIED");

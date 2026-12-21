@@ -8,6 +8,10 @@ export type AuthorityRequest = Readonly<Pick<LookupAnchor,
 export interface LookupAuthority {
   getHead(request: AuthorityRequest, signal: AbortSignal): Promise<unknown>;
 }
+/** Optional authenticated-response interval, separate from the pinned anchor. */
+export type AuthorityResponseValidity = Readonly<{
+  issuedAt: number; responseExpiresAt: number;
+}>;
 const bounded = (v: unknown): v is string =>
   typeof v === "string" && v.trim().length > 0 && v.length <= 4096;
 const integer = (v: unknown): v is number =>
@@ -103,9 +107,26 @@ export async function recoverWithLookupAuthority(
   if (result.kind === "unavailable") return hold("AUTHORITY_UNAVAILABLE");
   let head: LookupAnchor | undefined;
   let now: number;
-  try { head = copyHead(result.head); now = clock(); }
-  catch { return hold("AUTHORITY_HEAD_INVALID"); }
+  let validity: AuthorityResponseValidity | undefined;
+  try {
+    head = copyHead(result.head);
+    if (result.head && typeof result.head === "object" &&
+        Object.hasOwn(result.head, "responseValidity")) {
+      const raw = (result.head as Record<string, unknown>).responseValidity;
+      if (!raw || typeof raw !== "object" || Array.isArray(raw))
+        return hold("AUTHORITY_HEAD_INVALID");
+      const { issuedAt, responseExpiresAt } = raw as Record<string, unknown>;
+      if (!integer(issuedAt) || !integer(responseExpiresAt) || responseExpiresAt <= issuedAt)
+        return hold("AUTHORITY_HEAD_INVALID");
+      validity = { issuedAt, responseExpiresAt };
+    }
+    now = clock();
+  } catch { return hold("AUTHORITY_HEAD_INVALID"); }
   if (!head || !integer(now)) return hold("AUTHORITY_HEAD_INVALID");
+  // Recheck the signed interval at the pre-read boundary, without changing
+  // the anchor's own expiry (which is part of its exact candidate binding).
+  if (validity && (now < validity.issuedAt || now >= validity.responseExpiresAt))
+    return hold("AUTHORITY_RESPONSE_OUTSIDE_VALIDITY");
   if (head.traceId !== request.traceId || head.policyVersion !== request.policyVersion ||
       head.resourceVersion !== request.resourceVersion) return hold("ANCHOR_SCOPE_MISMATCH");
   return recoverAnchoredLookup(path, expected, knowledge, pinnedCandidate, head, now);

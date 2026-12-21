@@ -99,6 +99,8 @@ export function createSignedLookupAuthority(config: SignedLookupConfig): LookupA
     if (!integer(now) || now < issuedAt || now >= responseExpiresAt || now < notBefore || now >= expiresAt)
       throw Error("SIGNED_OUTSIDE_VALIDITY");
     signal.throwIfAborted();
-    return head;
+    return Object.freeze({ ...head,
+      responseValidity: Object.freeze({ issuedAt, responseExpiresAt })
+    });
   }};
 }

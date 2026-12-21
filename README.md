@@ -1605,3 +1605,7 @@ The existing Day 99 composite regression supplies the Day 107 fixture inputs onl
 ### Day 121 — independent authority port and failure regression (synthetic NO_GO)
 
 [Authority contract](docs/day121-morning-independent-authority-contract.md) and [failure regression](docs/day121-evening-authority-failure-regression.md). Run `npm run test:day117-crash` or `npm run test:runtime-integration`. Bounded caller wait, pinned scope/candidate and report identity, positive SQL spy control, timeout with late resolve/reject, no SQL on authority rejection. Legacy recovery entry points remain; no authentication, persistent anti-rollback, actual remote service or production authorization claim.
+
+### Day 122 — authenticated lookup and replay regression (synthetic NO_GO)
+
+[Signed authority design](docs/day122-morning-authenticated-authority-response.md) and [signature/replay regression](docs/day122-evening-signature-replay-regression.md). Run `npm run test:day117-crash` or `npm run test:runtime-integration`. Pinned Ed25519, request nonce, signed scope, pre-read response validity, late response rejection; fresh signature on a rolled-back revision remains an explicit counterexample. No persistent watermark or production authorization.

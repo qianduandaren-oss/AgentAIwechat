@@ -2,7 +2,8 @@
 import assert from "node:assert/strict";
 import { fork } from "node:child_process";
 import { recoverAnchoredLookup, hashLookupSnapshot } from "../dist/runtime/sqlite-anchored-evidence-reader.js";
-import { createHash } from "node:crypto";
+import { createHash, generateKeyPairSync, sign } from "node:crypto";
+import { createSignedLookupAuthority } from "../dist/runtime/signed-lookup-authority.js";
 import { createLabLookupAuthority, recoverWithLookupAuthority } from "../dist/runtime/lookup-authority.js";
 
 import { mkdtemp, rm } from "node:fs/promises";
@@ -463,6 +464,81 @@ async function verifyAnchorBoundary(path, traceId) {
   }
   assert.deepEqual(snapshot(path), original);
   console.log("Day 121 evening authority: SQL boundary, timeout/late resolve/reject, pinned inputs and clock checks passed.");
+
+  // Day 122 noon signed adapter: ephemeral lab keys, no remote service.
+  const pair = generateKeyPairSync("ed25519");
+  const wrongPair = generateKeyPairSync("ed25519");
+  const publicKeyPem = pair.publicKey.export({ type: "spki", format: "pem" });
+  const spkiSha256 = createHash("sha256")
+    .update(pair.publicKey.export({ type: "spki", format: "der" })).digest("hex");
+  const observedNonces = new Set();
+  const signedConfig = transport => ({
+    authorityId: "fixture-authority", keyId: "fixture-key", publicKeyPem,
+    spkiSha256, transport, clock: () => now
+  });
+  const reply = (request, options = {}) => {
+    assert.equal(Object.isFrozen(request), true);
+    assert.deepEqual(Object.keys(request).sort(), [
+      "authorityId", "domain", "keyId", "nonce", "policyVersion", "purpose",
+      "resourceVersion", "traceId"
+    ]);
+    assert.match(request.nonce, /^[a-f0-9]{64}$/);
+    assert.equal(observedNonces.has(request.nonce), false);
+    observedNonces.add(request.nonce);
+    // Independently assemble the documented positional protocol.
+    const payload = [request.domain, request.authorityId, request.keyId, request.nonce,
+      head.purpose, head.traceId, head.policyVersion, head.resourceVersion,
+      head.revision, head.sha256, head.notBefore, head.expiresAt,
+      options.issuedAt ?? now - 100, options.responseExpiresAt ?? now + 100];
+    const signatureBase64 = sign(null, new TextEncoder().encode(JSON.stringify(payload)),
+      options.key ?? pair.privateKey).toString("base64");
+    if (options.tamper) payload[9] = "0".repeat(64);
+    return new TextEncoder().encode(JSON.stringify({
+      payload, signatureBase64: options.badSignature ? signatureBase64.slice(0, -2) : signatureBase64
+    }));
+  };
+  const signedAdapter = options => createSignedLookupAuthority(signedConfig({
+    async fetch(request, signal) {
+      signal.throwIfAborted();
+      return reply(request, options);
+    }
+  }));
+  assert.throws(() => createSignedLookupAuthority({
+    ...signedConfig({ async fetch() { throw Error("must not call"); } }),
+    spkiSha256: "0".repeat(64)
+  }), /SIGNED_KEY_PIN_MISMATCH/);
+  let signedSql = 0;
+  DatabaseSync.prototype.exec = function (...args) {
+    signedSql++;
+    return originalExec.apply(this, args);
+  };
+  DatabaseSync.prototype.prepare = function (...args) {
+    signedSql++;
+    return originalPrepare.apply(this, args);
+  };
+  try {
+    assert.deepEqual(await runAuthority(path, signedAdapter({})),
+      { decision: "ACCEPTED", reason: "FRESH_LOOKUP_VERIFIED", traceId });
+    assert.ok(signedSql > 0);
+    signedSql = 0;
+    for (const options of [
+      { tamper: true },
+      { key: wrongPair.privateKey },
+      { badSignature: true },
+      { responseExpiresAt: now },
+      { issuedAt: now + 1, responseExpiresAt: now + 100 }
+    ]) {
+      assert.deepEqual(await runAuthority(path, signedAdapter(options)),
+        { decision: "NOT_ACCEPTED", reason: "AUTHORITY_UNAVAILABLE", traceId });
+      assert.equal(signedSql, 0);
+    }
+    assert.equal(observedNonces.size, 6);
+  } finally {
+    DatabaseSync.prototype.exec = originalExec;
+    DatabaseSync.prototype.prepare = originalPrepare;
+  }
+  assert.deepEqual(snapshot(path), original);
+  console.log("Day 122 noon signed adapter: pinned key, positive, five negative cases, zero SQL and unchanged rows passed.");
 
   // Simulate two independently pinned revisions on the disposable fixture.
   // Revision 1 is the original captured bytes; revision 2 is a later coherent

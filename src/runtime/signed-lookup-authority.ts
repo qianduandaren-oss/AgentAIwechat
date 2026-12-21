@@ -94,7 +94,7 @@ export function createSignedLookupAuthority(config: SignedLookupConfig): LookupA
     const head: LookupAnchor = Object.freeze({ purpose, traceId, policyVersion, resourceVersion,
       revision, sha256, notBefore, expiresAt });
     if (!verify(null, bytes(lookupSigningFields(request, head, issuedAt, responseExpiresAt)),
-        key, decodeSignature(envelope.signatureBase64))) throw Error("SIGNED_SIGNATURE_INVALID");
+        publicKeyPem, decodeSignature(envelope.signatureBase64))) throw Error("SIGNED_SIGNATURE_INVALID");
     const now = clock();
     if (!integer(now) || now < issuedAt || now >= responseExpiresAt || now < notBefore || now >= expiresAt)
       throw Error("SIGNED_OUTSIDE_VALIDITY");

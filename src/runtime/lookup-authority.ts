@@ -82,7 +82,8 @@ async function fetchHead(authority: LookupAuthority, request: AuthorityRequest,
 export async function recoverWithLookupAuthority(
   path: string, scope: LookupScope, knowledge: RecoveryKnowledge,
   candidate: LookupAnchor | undefined, authority: LookupAuthority | undefined,
-  timeoutMs: number, clock: () => number = Date.now
+  timeoutMs: number, clock: () => number = Date.now,
+  observeTrustedHead?: (head: Readonly<LookupAnchor>) => Promise<string | undefined>
 ): Promise<LookupReport> {
   // Pin rejection identity before the asynchronous authority call as well.
   const traceId = scope.traceId;
@@ -129,5 +130,23 @@ export async function recoverWithLookupAuthority(
     return hold("AUTHORITY_RESPONSE_OUTSIDE_VALIDITY");
   if (head.traceId !== request.traceId || head.policyVersion !== request.policyVersion ||
       head.resourceVersion !== request.resourceVersion) return hold("ANCHOR_SCOPE_MISMATCH");
+  // Day 123: trusted caller may require a durable observation before any
+  // business read. Keep this outside the timed transport; late replies
+  // cannot execute it. This hook alone is not proof of authentication.
+  if (observeTrustedHead) {
+    if (!validity) return hold("WATERMARK_AUTHENTICATED_INTERVAL_REQUIRED");
+    if (now < head.notBefore || now >= head.expiresAt)
+      return hold("ANCHOR_OUTSIDE_VALIDITY");
+    try {
+      const blocked = await observeTrustedHead(head);
+      if (blocked !== undefined) return hold(blocked);
+      now = clock();
+    } catch { return hold("WATERMARK_UNAVAILABLE"); }
+    if (!integer(now)) return hold("AUTHORITY_HEAD_INVALID");
+    if (now < validity.issuedAt || now >= validity.responseExpiresAt)
+      return hold("AUTHORITY_RESPONSE_OUTSIDE_VALIDITY");
+    if (now < head.notBefore || now >= head.expiresAt)
+      return hold("ANCHOR_OUTSIDE_VALIDITY");
+  }
   return recoverAnchoredLookup(path, expected, knowledge, pinnedCandidate, head, now);
 }

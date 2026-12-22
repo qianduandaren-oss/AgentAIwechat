@@ -1609,3 +1609,7 @@ The existing Day 99 composite regression supplies the Day 107 fixture inputs onl
 ### Day 122 — authenticated lookup and replay regression (synthetic NO_GO)
 
 [Signed authority design](docs/day122-morning-authenticated-authority-response.md) and [signature/replay regression](docs/day122-evening-signature-replay-regression.md). Run `npm run test:day117-crash` or `npm run test:runtime-integration`. Pinned Ed25519, request nonce, signed scope, pre-read response validity, late response rejection; fresh signature on a rolled-back revision remains an explicit counterexample. No persistent watermark or production authorization.
+
+### Day 123 — durable lookup watermark and rollback regression (synthetic NO_GO)
+
+[Watermark design](docs/day123-morning-persistent-trusted-watermark.md) and [restart/rollback regression](docs/day123-evening-restart-rollback-regression.md). Run `npm run test:day117-crash` or `npm run test:runtime-integration`. Day 83 CAS reused with signed lookup; reopen, competing CAS, closed trust store, late response and per-file SQL probes. Both-file rollback remains an explicit accepted counterexample. Code SHA 17c5aa8: seven baseline checks PASS, CANDIDATE_PASS, publishAuthorized=false. No production authorization or independent monotonic root.

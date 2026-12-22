@@ -8,7 +8,7 @@ import { createDurableSignedLookupRecovery, lookupWatermark } from "../dist/runt
 import { SQLiteRecoveryWriterTrustWatermarkStore } from "../dist/runtime/recovery-writer-sqlite-trust-watermark-store.js";
 import { createLabLookupAuthority, recoverWithLookupAuthority } from "../dist/runtime/lookup-authority.js";
 
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, copyFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -705,6 +705,139 @@ async function verifyAnchorBoundary(path, traceId) {
       assert.deepEqual(await trust.load(pin2.deploymentId), pin2);
     } finally { trust.close(); }
     console.log("Day 123 noon durable watermark: missing, explicit pin, tamper, advance despite business failure, rollback, conflict and match passed.");
+
+    // Day 123 evening: observe SQL separately for each disposable database.
+    const trustPath = path + ".trust.db";
+    const racePath = path + ".trust-race.db";
+    const backupPath = racePath + ".closed-backup";
+    const sqlByPath = new Map();
+    const countSql = db => {
+      const location = db.location("main");
+      sqlByPath.set(location, (sqlByPath.get(location) ?? 0) + 1);
+    };
+    const sqlAt = file => sqlByPath.get(resolve(file)) ?? 0;
+    const probe = async fn => {
+      sqlByPath.clear();
+      DatabaseSync.prototype.exec = function (...args) {
+        countSql(this);
+        return originalExec.apply(this, args);
+      };
+      DatabaseSync.prototype.prepare = function (...args) {
+        countSql(this);
+        return originalPrepare.apply(this, args);
+      };
+      try { return await fn(); }
+      finally {
+        DatabaseSync.prototype.exec = originalExec;
+        DatabaseSync.prototype.prepare = originalPrepare;
+      }
+    };
+    const invoke = (store, c, options, timeout = 1000) =>
+      createDurableSignedLookupRecovery(configFor(options), store)(
+        path, scope, "confirmed_read_only", c, timeout);
+    const reopened = new SQLiteRecoveryWriterTrustWatermarkStore(trustPath);
+    try {
+      assert.deepEqual(await reopened.load(pin2.deploymentId), pin2);
+      // Positive control: both actual connections execute SQL.
+      assert.deepEqual(await probe(() => invoke(reopened, current, { head: current })), allowed);
+      assert.ok(sqlAt(trustPath) > 0);
+      assert.ok(sqlAt(path) > 0);
+      replace(oldPayload, oldRow);
+      assert.deepEqual(await probe(() => invoke(reopened, previous, { head: previous })),
+        denied("WATERMARK_ROLLBACK"));
+      assert.ok(sqlAt(trustPath) > 0);
+      assert.equal(sqlAt(path), 0);
+      const changed = { ...current, expiresAt: current.expiresAt + 1 };
+      assert.deepEqual(await probe(() => invoke(reopened, changed, { head: changed })),
+        denied("WATERMARK_CONFLICT"));
+      assert.ok(sqlAt(trustPath) > 0);
+      assert.equal(sqlAt(path), 0);
+      assert.deepEqual(await reopened.load(pin2.deploymentId), pin2);
+    } finally { reopened.close(); }
+    // A closed store is an unavailable trust source, not a fallback.
+    assert.deepEqual(await probe(() => invoke(reopened, previous, { head: previous })),
+      denied("WATERMARK_UNAVAILABLE"));
+    assert.equal(sqlAt(path), 0);
+
+    // Explicit clean-close snapshot of the isolated trust file at revision 1.
+    const seed = new SQLiteRecoveryWriterTrustWatermarkStore(racePath);
+    try { assert.equal(seed.provisionTrustedAnchor(pin1), true); }
+    finally { seed.close(); }
+    assert.equal(existsSync(racePath + "-wal"), false);
+    assert.equal(existsSync(racePath + "-journal"), false);
+    await copyFile(racePath, backupPath);
+    const a = new SQLiteRecoveryWriterTrustWatermarkStore(racePath);
+    const b = new SQLiteRecoveryWriterTrustWatermarkStore(racePath);
+    const higher = lookupWatermark("fixture-authority", { ...current, revision: 3 });
+    let casAttempts = 0;
+    try {
+      // Deterministic stale-read schedule, two real connections. A sees 1;
+      // B commits 3 before A attempts to advance to 2. No sleeps.
+      const interleaved = {
+        async load(id) {
+          const stale = await a.load(id);
+          assert.deepEqual(stale, pin1);
+          assert.equal(await b.compareAndSwap(pin1, higher), "advanced");
+          return stale;
+        },
+        async compareAndSwap(expected, next) {
+          casAttempts++;
+          assert.deepEqual(expected, pin1);
+          assert.deepEqual(next, pin2);
+          return a.compareAndSwap(expected, next);
+        }
+      };
+      assert.deepEqual(await probe(() => invoke(interleaved, current, { head: current })),
+        denied("WATERMARK_CAS_CONFLICT"));
+      assert.equal(casAttempts, 1);
+      assert.ok(sqlAt(racePath) > 0);
+      assert.equal(sqlAt(path), 0);
+      assert.deepEqual(await a.load(pin1.deploymentId), higher);
+      assert.deepEqual(await b.load(pin1.deploymentId), higher);
+
+      // Correctly signed but late network reply cannot touch either database.
+      let settle, seenSignal, requests = 0;
+      const lateConfig = signedConfig({
+        fetch(request, signal) {
+          requests++;
+          seenSignal = signal;
+          const bytes = reply(request, { head: { ...current, revision: 4 } });
+          return new Promise(resolve => { settle = () => resolve(bytes); });
+        }
+      });
+      await probe(async () => {
+        const result = await createDurableSignedLookupRecovery(lateConfig, a)(
+          path, scope, "confirmed_read_only", { ...current, revision: 4 }, 25);
+        assert.deepEqual(result, denied("AUTHORITY_TIMEOUT"));
+        assert.equal(requests, 1);
+        assert.equal(seenSignal.aborted, true);
+        settle();
+        await new Promise(resolve => setImmediate(resolve));
+        assert.deepEqual(result, denied("AUTHORITY_TIMEOUT"));
+        assert.equal(requests, 1);
+        assert.equal(sqlAt(racePath), 0);
+        assert.equal(sqlAt(path), 0);
+      });
+      assert.deepEqual(await a.load(pin1.deploymentId), higher);
+      // Old business rows and a fresh old signature still fail with intact trust.
+      assert.deepEqual(await probe(() => invoke(a, previous, { head: previous })),
+        denied("WATERMARK_ROLLBACK"));
+      assert.equal(sqlAt(path), 0);
+    } finally { a.close(); b.close(); }
+
+    // Negative security control: restore the CLOSED disposable trust file too.
+    // This is deliberately NOT a deployment success or an OS power-loss test.
+    assert.equal(existsSync(racePath + "-wal"), false);
+    assert.equal(existsSync(racePath + "-journal"), false);
+    await copyFile(backupPath, racePath);
+    const rolledBack = new SQLiteRecoveryWriterTrustWatermarkStore(racePath);
+    try {
+      assert.deepEqual(await rolledBack.load(pin1.deploymentId), pin1);
+      assert.deepEqual(await probe(() => invoke(rolledBack, previous, { head: previous })), allowed);
+      assert.ok(sqlAt(racePath) > 0);
+      assert.ok(sqlAt(path) > 0);
+    } finally { rolledBack.close(); }
+    console.log("Day 123 evening: reopen, separate SQL probes, closed store, competing CAS, late reply and dual rollback control passed.");
     replace(oldPayload, newerAudit);
     await check(current, current, "EFFECT_UNKNOWN", "unknown");
     await check(current, current, "FRESH_LOOKUP_VERIFIED");

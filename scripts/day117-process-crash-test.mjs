@@ -4,6 +4,8 @@ import { fork } from "node:child_process";
 import { recoverAnchoredLookup, hashLookupSnapshot } from "../dist/runtime/sqlite-anchored-evidence-reader.js";
 import { createHash, generateKeyPairSync, sign } from "node:crypto";
 import { createSignedLookupAuthority } from "../dist/runtime/signed-lookup-authority.js";
+import { createDurableSignedLookupRecovery, lookupWatermark } from "../dist/runtime/durable-lookup-authority.js";
+import { SQLiteRecoveryWriterTrustWatermarkStore } from "../dist/runtime/recovery-writer-sqlite-trust-watermark-store.js";
 import { createLabLookupAuthority, recoverWithLookupAuthority } from "../dist/runtime/lookup-authority.js";
 
 import { mkdtemp, rm } from "node:fs/promises";
@@ -665,6 +667,44 @@ async function verifyAnchorBoundary(path, traceId) {
       "confirmed_read_only", previous),
       { decision: "ACCEPTED", reason: "FRESH_LOOKUP_VERIFIED", traceId });
     console.log("Day 122 evening: fresh signature on rolled-back revision accepted (known limitation).");
+    // Day 123 noon: separate durable lab trust file, explicitly provisioned.
+    // The old entry's ACCEPTED above remains a deliberate negative control.
+    const trust = new SQLiteRecoveryWriterTrustWatermarkStore(path + ".trust.db");
+    const configFor = options => signedConfig({
+      async fetch(request, signal) {
+        signal.throwIfAborted();
+        return reply(request, options);
+      }
+    });
+    const recoverDurable = (c, options) =>
+      createDurableSignedLookupRecovery(configFor(options), trust)(
+        path, scope, "confirmed_read_only", c, 1000);
+    const denied = reason => ({ decision: "NOT_ACCEPTED", reason, traceId });
+    const allowed = { decision: "ACCEPTED", reason: "FRESH_LOOKUP_VERIFIED", traceId };
+    const pin1 = lookupWatermark("fixture-authority", previous);
+    const pin2 = lookupWatermark("fixture-authority", current);
+    try {
+      assert.equal(pin1.deploymentId, pin2.deploymentId);
+      assert.notEqual(pin1.policySha256, pin2.policySha256);
+      assert.deepEqual(await recoverDurable(previous, { head: previous }), denied("WATERMARK_MISSING"));
+      assert.equal(await trust.load(pin1.deploymentId), null);
+      // Explicit operator fixture, not derived from a received response.
+      assert.equal(trust.provisionTrustedAnchor(pin1), true);
+      assert.deepEqual(await recoverDurable(previous, { head: previous }), allowed);
+      assert.deepEqual(await recoverDurable(current, { head: current, tamper: true }), denied("AUTHORITY_UNAVAILABLE"));
+      assert.deepEqual(await trust.load(pin1.deploymentId), pin1);
+      // Observe valid revision 2 even though the business DB is still at 1.
+      assert.deepEqual(await recoverDurable(current, { head: current }), denied("ANCHOR_DIGEST_MISMATCH"));
+      assert.deepEqual(await trust.load(pin2.deploymentId), pin2);
+      assert.deepEqual(await recoverDurable(previous, { head: previous }), denied("WATERMARK_ROLLBACK"));
+      const conflict = { ...current, expiresAt: current.expiresAt + 1 };
+      assert.deepEqual(await recoverDurable(conflict, { head: conflict }), denied("WATERMARK_CONFLICT"));
+      assert.deepEqual(await trust.load(pin2.deploymentId), pin2);
+      replace(oldPayload, newerAudit);
+      assert.deepEqual(await recoverDurable(current, { head: current }), allowed);
+      assert.deepEqual(await trust.load(pin2.deploymentId), pin2);
+    } finally { trust.close(); }
+    console.log("Day 123 noon durable watermark: missing, explicit pin, tamper, advance despite business failure, rollback, conflict and match passed.");
     replace(oldPayload, newerAudit);
     await check(current, current, "EFFECT_UNKNOWN", "unknown");
     await check(current, current, "FRESH_LOOKUP_VERIFIED");

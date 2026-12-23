@@ -1,7 +1,7 @@
 /** Day 124: opt-in external root lab. No deployed service or rollback-proof storage claim. */
 import { createHash, createPublicKey, randomBytes, verify } from "node:crypto";
 import { lookupWatermark } from "./durable-lookup-authority.js";
-import { recoverWithLookupAuthority } from "./lookup-authority.js";
+import { recoverWithLookupAuthority, type TrustedHeadObservation } from "./lookup-authority.js";
 import { createSignedLookupAuthority, type SignedLookupConfig } from "./signed-lookup-authority.js";
 import type { RecoveryWriterTrustWatermark } from "./recovery-writer-trust-watermark-contract.js";
 import type { LookupAnchor } from "./sqlite-anchored-evidence-reader.js";
@@ -33,7 +33,11 @@ export function rootSigningFields(r: RootRequest, decision: RootDecision,
   return [r.domain, r.rootId, r.keyId, r.nonce, r.deploymentId, r.revision,
     r.policySha256, decision, issuedAt, expiresAt];
 }
-export function createSignedMonotonicRoot(config: SignedRootConfig): MonotonicTrustRoot {
+type RootReceipt = Readonly<{decision: RootDecision; issuedAt: number; expiresAt: number}>;
+interface ReceiptRoot {
+  observe(next: RecoveryWriterTrustWatermark, signal: AbortSignal): Promise<RootReceipt>;
+}
+function createSignedReceiptRoot(config: SignedRootConfig): ReceiptRoot {
   const { rootId, keyId, publicKeyPem, spkiSha256, clock } = config;
   if (!id.test(rootId) || !id.test(keyId) || !sha.test(spkiSha256) ||
       !publicKeyPem.startsWith("-----BEGIN PUBLIC KEY-----")) throw Error("ROOT_CONFIG_INVALID");
@@ -74,13 +78,18 @@ export function createSignedMonotonicRoot(config: SignedRootConfig): MonotonicTr
     const now = clock();
     if (!integer(now) || now < issuedAt || now >= expiresAt) throw Error("ROOT_OUTSIDE_VALIDITY");
     signal.throwIfAborted();
-    return decision;
+    return Object.freeze({decision, issuedAt, expiresAt});
   }};
 }
-type WaitResult = {kind:"reply"; decision:unknown} | {kind:"timeout"} | {kind:"unavailable"};
+/** Preserve the decision-only public port for existing lab callers. */
+export function createSignedMonotonicRoot(config: SignedRootConfig): MonotonicTrustRoot {
+  const root = createSignedReceiptRoot(config);
+  return {async observe(next, signal) { return (await root.observe(next,signal)).decision; }};
+}
+type WaitResult = {kind:"reply"; receipt:RootReceipt} | {kind:"timeout"} | {kind:"unavailable"};
 /** Independent caller deadline; abort is advisory, not a remote rollback. */
-async function observeBounded(root: MonotonicTrustRoot, next: RecoveryWriterTrustWatermark,
-  timeoutMs: number): Promise<string | undefined> {
+async function observeBounded(root: ReceiptRoot, next: RecoveryWriterTrustWatermark,
+  timeoutMs: number, clock: () => number): Promise<TrustedHeadObservation> {
   if (!integer(timeoutMs) || timeoutMs < 1 || timeoutMs > 30_000) return "ROOT_DEADLINE_INVALID";
   const controller = new AbortController();
   const deadline = performance.now() + timeoutMs;
@@ -90,14 +99,21 @@ async function observeBounded(root: MonotonicTrustRoot, next: RecoveryWriterTrus
       timer = setTimeout(() => { resolve({kind:"timeout"}); controller.abort(); }, timeoutMs);
     });
     const operation = Promise.resolve().then(() => root.observe(next,controller.signal))
-      .then<WaitResult,WaitResult>(decision => ({kind:"reply",decision}), () => ({kind:"unavailable"}));
+      .then<WaitResult,WaitResult>(receipt => ({kind:"reply",receipt}), () => ({kind:"unavailable"}));
     const result = await Promise.race([operation,timeout]);
     if (result.kind === "timeout" || performance.now() >= deadline) {
       controller.abort(); return "ROOT_TIMEOUT";
     }
     if (result.kind === "unavailable") return "ROOT_UNAVAILABLE";
-    switch (result.decision) {
-      case "MATCH": case "ADVANCED": return undefined;
+    switch (result.receipt.decision) {
+      case "MATCH": case "ADVANCED": {
+        const {issuedAt,expiresAt} = result.receipt;
+        return Object.freeze({checkBeforeRead: () => {
+          const now = clock();
+          return !integer(now) || now < issuedAt || now >= expiresAt
+            ? "ROOT_RESPONSE_OUTSIDE_VALIDITY" : undefined;
+        }});
+      }
       case "ROLLBACK": return "ROOT_ROLLBACK";
       case "CONFLICT": return "ROOT_CONFLICT";
       case "MISSING": return "ROOT_MISSING";
@@ -106,17 +122,18 @@ async function observeBounded(root: MonotonicTrustRoot, next: RecoveryWriterTrus
   } finally { if (timer !== undefined) clearTimeout(timer); }
 }
 /** Trusted configuration only. Separate signed root; no local-store fallback.
- * Root reply validity is checked in the adapter, not a global read-time fence.
+ * Root reply validity is rechecked before the business read, not a global transaction fence.
  */
 export function createExternalRootLookupRecovery(authorityConfig: SignedLookupConfig,
   rootConfig: SignedRootConfig, rootTimeoutMs: number) {
   if (authorityConfig.spkiSha256 === rootConfig.spkiSha256)
     throw Error("ROOT_REQUIRES_SEPARATE_KEY");
   const authority = createSignedLookupAuthority(authorityConfig);
-  const root = createSignedMonotonicRoot(rootConfig);
+  const root = createSignedReceiptRoot(rootConfig);
+  const rootClock = rootConfig.clock;
   const { authorityId, clock } = authorityConfig;
   return (path: string, scope: LookupScope, knowledge: RecoveryKnowledge,
     candidate: LookupAnchor | undefined, timeoutMs: number): Promise<LookupReport> =>
     recoverWithLookupAuthority(path, scope, knowledge, candidate, authority, timeoutMs, clock,
-      head => observeBounded(root,lookupWatermark(authorityId,head),rootTimeoutMs));
+      head => observeBounded(root,lookupWatermark(authorityId,head),rootTimeoutMs,rootClock));
 }

@@ -9,6 +9,10 @@ export interface LookupAuthority {
   getHead(request: AuthorityRequest, signal: AbortSignal): Promise<unknown>;
 }
 /** Optional authenticated-response interval, separate from the pinned anchor. */
+/** A trusted observation may provide a final synchronous pre-read guard. */
+export type TrustedHeadObservation = string | undefined | Readonly<{
+  checkBeforeRead: () => string | undefined;
+}>;
 export type AuthorityResponseValidity = Readonly<{
   issuedAt: number; responseExpiresAt: number;
 }>;
@@ -83,7 +87,7 @@ export async function recoverWithLookupAuthority(
   path: string, scope: LookupScope, knowledge: RecoveryKnowledge,
   candidate: LookupAnchor | undefined, authority: LookupAuthority | undefined,
   timeoutMs: number, clock: () => number = Date.now,
-  observeTrustedHead?: (head: Readonly<LookupAnchor>) => Promise<string | undefined>
+  observeTrustedHead?: (head: Readonly<LookupAnchor>) => Promise<TrustedHeadObservation>
 ): Promise<LookupReport> {
   // Pin rejection identity before the asynchronous authority call as well.
   const traceId = scope.traceId;
@@ -137,9 +141,10 @@ export async function recoverWithLookupAuthority(
     if (!validity) return hold("WATERMARK_AUTHENTICATED_INTERVAL_REQUIRED");
     if (now < head.notBefore || now >= head.expiresAt)
       return hold("ANCHOR_OUTSIDE_VALIDITY");
+    let observation: TrustedHeadObservation;
     try {
-      const blocked = await observeTrustedHead(head);
-      if (blocked !== undefined) return hold(blocked);
+      observation = await observeTrustedHead(head);
+      if (typeof observation === "string") return hold(observation);
       now = clock();
     } catch { return hold("WATERMARK_UNAVAILABLE"); }
     if (!integer(now)) return hold("AUTHORITY_HEAD_INVALID");
@@ -147,6 +152,12 @@ export async function recoverWithLookupAuthority(
       return hold("AUTHORITY_RESPONSE_OUTSIDE_VALIDITY");
     if (now < head.notBefore || now >= head.expiresAt)
       return hold("ANCHOR_OUTSIDE_VALIDITY");
+    if (observation !== undefined) {
+      try {
+        const blocked = observation.checkBeforeRead();
+        if (blocked !== undefined) return hold(blocked);
+      } catch { return hold("ROOT_UNAVAILABLE"); }
+    }
   }
   return recoverAnchoredLookup(path, expected, knowledge, pinnedCandidate, head, now);
 }

@@ -1613,3 +1613,7 @@ The existing Day 99 composite regression supplies the Day 107 fixture inputs onl
 ### Day 123 — durable lookup watermark and rollback regression (synthetic NO_GO)
 
 [Watermark design](docs/day123-morning-persistent-trusted-watermark.md) and [restart/rollback regression](docs/day123-evening-restart-rollback-regression.md). Run `npm run test:day117-crash` or `npm run test:runtime-integration`. Day 83 CAS reused with signed lookup; reopen, competing CAS, closed trust store, late response and per-file SQL probes. Both-file rollback remains an explicit accepted counterexample. Code SHA 17c5aa8: seven baseline checks PASS, CANDIDATE_PASS, publishAuthorized=false. No production authorization or independent monotonic root.
+
+### Day 124 — signed external monotonic root (synthetic NO_GO)
+
+[Root design](docs/day124-morning-independent-monotonic-trust-root.md) and [failure regression](docs/day124-evening-independent-root-failure-regression.md). Run `npm run test:day117-crash` or `npm run test:runtime-integration`. Independent signed root, no local fallback, root receipt pre-read validity, replay, timeout with late commit, and root rollback negative control. In-memory fixture only; no deployed external root or production authorization.

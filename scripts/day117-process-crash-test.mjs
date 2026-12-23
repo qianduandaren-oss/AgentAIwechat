@@ -908,6 +908,98 @@ async function verifyAnchorBoundary(path, traceId) {
     assert.equal(rootCalls,9);
     console.log("Day 124 noon: signed root rollback, unavailable, binding, signature, conflict, missing, match and advance passed.");
 
+    // Day 124 evening: genuine signed root replay, final validity and
+    // ambiguous remote commit. All local files are disposable fixtures.
+    const runRoot = (h, cfg, deadline = 1000) =>
+      createExternalRootLookupRecovery(configFor({head:h}),cfg,deadline)(
+        path,scope,"confirmed_read_only",h,1000);
+    rootState=pin2;
+    replace(oldPayload,newerAudit);
+    const replayConfig=rootConfig();
+    const replayFetch=replayConfig.transport.fetch;
+    let cachedRoot, replayNonce;
+    replayConfig.transport={async fetch(request,signal) {
+      if(!cachedRoot) {
+        replayNonce=request.nonce;
+        cachedRoot=await replayFetch(request,signal);
+      } else assert.notEqual(request.nonce,replayNonce);
+      return Uint8Array.from(cachedRoot);
+    }};
+    assert.deepEqual(await probe(()=>runRoot(current,replayConfig)),allowed);
+    assert.ok(sqlAt(path)>0);
+    assert.deepEqual(await probe(()=>runRoot(current,replayConfig)),denied("ROOT_UNAVAILABLE"));
+    assert.equal(sqlAt(path),0);
+
+    // Adapter clock is valid; root receipt becomes invalid at final read.
+    for(const finalNow of [now+100,now-101,NaN]) {
+      let reads=0;
+      const cfg={...rootConfig(),clock:()=>++reads===1?now:finalNow};
+      assert.deepEqual(await probe(()=>runRoot(current,cfg)),denied("ROOT_RESPONSE_OUTSIDE_VALIDITY"));
+      assert.equal(reads,2);
+      assert.equal(sqlAt(path),0);
+      assert.deepEqual(rootState,pin2);
+    }
+    let throwingReads=0;
+    const throwing={...rootConfig(),clock:()=>{
+      if(++throwingReads===1)return now;
+      throw Error("clock unavailable");
+    }};
+    assert.deepEqual(await probe(()=>runRoot(current,throwing)),denied("ROOT_UNAVAILABLE"));
+    assert.equal(throwingReads,2);
+    assert.equal(sqlAt(path),0);
+    // Inclusive issuedAt, exclusive expiresAt.
+    let boundaryReads=0;
+    const boundary={...rootConfig(),clock:()=>++boundaryReads===1?now:now-100};
+    assert.deepEqual(await probe(()=>runRoot(current,boundary)),allowed);
+    assert.ok(sqlAt(path)>0);
+
+    const lateHead={...current,revision:4};
+    const latePin=lookupWatermark("fixture-authority",lateHead);
+    const lateRoot=rootConfig();
+    const remoteFetch=lateRoot.transport.fetch;
+    let releaseRemote, lateSignal, lateCalls=0;
+    lateRoot.transport={fetch(request,signal) {
+      lateCalls++;
+      lateSignal=signal;
+      // Deliberately simulate a server that does not receive cancellation.
+      return new Promise((resolve,reject)=>{
+        releaseRemote=async()=>{
+          try {resolve(await remoteFetch(request,new AbortController().signal));}
+          catch(e){reject(e);}
+        };
+      });
+    }};
+    await probe(async()=>{
+      const result=await runRoot(lateHead,lateRoot,25);
+      assert.deepEqual(result,denied("ROOT_TIMEOUT"));
+      assert.equal(lateSignal.aborted,true);
+      assert.equal(lateCalls,1);
+      assert.deepEqual(rootState,pin2);
+      await releaseRemote();
+      await new Promise(resolve=>setImmediate(resolve));
+      assert.deepEqual(rootState,latePin);
+      assert.deepEqual(result,denied("ROOT_TIMEOUT"));
+      assert.equal(lateCalls,1);
+      assert.equal(sqlAt(path),0);
+      assert.equal(sqlAt(racePath),0);
+      assert.equal(sqlAt(trustPath),0);
+    });
+    assert.deepEqual(await probe(()=>external(current)),denied("ROOT_ROLLBACK"));
+    assert.equal(sqlAt(path),0);
+    // A fresh observation of revision 4 matches the already committed root.
+    assert.deepEqual(await probe(()=>external(lateHead)),allowed);
+    assert.ok(sqlAt(path)>0);
+    assert.deepEqual(rootState,latePin);
+
+    // Negative security control: the independent root itself is rolled back.
+    rootState=pin1;
+    replace(oldPayload,oldRow);
+    assert.deepEqual(await probe(()=>external(previous)),allowed);
+    assert.ok(sqlAt(path)>0);
+    assert.equal(sqlAt(racePath),0);
+    assert.equal(sqlAt(trustPath),0);
+    console.log("Day 124 evening: root replay, final validity, late commit, fresh observation and root rollback control passed.");
+
     replace(oldPayload, newerAudit);
     await check(current, current, "EFFECT_UNKNOWN", "unknown");
     await check(current, current, "FRESH_LOOKUP_VERIFIED");

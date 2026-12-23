@@ -5,6 +5,7 @@ import { recoverAnchoredLookup, hashLookupSnapshot } from "../dist/runtime/sqlit
 import { createHash, generateKeyPairSync, sign } from "node:crypto";
 import { createSignedLookupAuthority } from "../dist/runtime/signed-lookup-authority.js";
 import { createDurableSignedLookupRecovery, lookupWatermark } from "../dist/runtime/durable-lookup-authority.js";
+import { createExternalRootLookupRecovery } from "../dist/runtime/external-root-lookup-authority.js";
 import { SQLiteRecoveryWriterTrustWatermarkStore } from "../dist/runtime/recovery-writer-sqlite-trust-watermark-store.js";
 import { createLabLookupAuthority, recoverWithLookupAuthority } from "../dist/runtime/lookup-authority.js";
 
@@ -838,6 +839,75 @@ async function verifyAnchorBoundary(path, traceId) {
       assert.ok(sqlAt(path) > 0);
     } finally { rolledBack.close(); }
     console.log("Day 123 evening: reopen, separate SQL probes, closed store, competing CAS, late reply and dual rollback control passed.");
+    // Day 124 noon: an independently keyed, in-memory root fixture.
+    // This survives the local fixture rollback only, not a root process restart.
+    const rootKeys = generateKeyPairSync("ed25519");
+    const wrongRootKeys = generateKeyPairSync("ed25519");
+    const rootPem = rootKeys.publicKey.export({type:"spki",format:"pem"});
+    const rootFingerprint = createHash("sha256").update(
+      rootKeys.publicKey.export({type:"spki",format:"der"})).digest("hex");
+    let rootState = pin2; // independent explicit fixture provision
+    let rootCalls = 0;
+    const rootNonces = new Set();
+    const rootConfig = mode => ({
+      rootId:"fixture-independent-root", keyId:"root-key-1",
+      publicKeyPem:rootPem, spkiSha256:rootFingerprint, clock:()=>now,
+      transport:{async fetch(request, signal) {
+        signal.throwIfAborted();
+        rootCalls++;
+        assert.match(request.nonce,/^[a-f0-9]{64}$/);
+        assert.ok(!rootNonces.has(request.nonce));
+        rootNonces.add(request.nonce);
+        if(mode==="offline") throw Error("fixture unavailable");
+        const next = {deploymentId:request.deploymentId,revision:request.revision,
+          policySha256:request.policySha256};
+        // One synchronous compare-and-observe in this single-process fixture.
+        let decision;
+        if(!rootState || rootState.deploymentId!==next.deploymentId) decision="MISSING";
+        else if(next.revision<rootState.revision) decision="ROLLBACK";
+        else if(next.revision===rootState.revision)
+          decision=next.policySha256===rootState.policySha256?"MATCH":"CONFLICT";
+        else {rootState=Object.freeze(next);decision="ADVANCED";}
+        const payload=["agent.lookup.root.observation.v1",request.rootId,request.keyId,
+          mode==="nonce"?"0".repeat(64):request.nonce,request.deploymentId,request.revision,
+          request.policySha256,decision,now-100,now+100];
+        const signatureBase64=sign(null,Buffer.from(JSON.stringify(payload)),
+          mode==="wrongKey"?wrongRootKeys.privateKey:rootKeys.privateKey).toString("base64");
+        if(mode==="tamper") payload[7]="ADVANCED";
+        return Buffer.from(JSON.stringify({payload,signatureBase64}));
+      }}
+    });
+    const external = (h,mode) => createExternalRootLookupRecovery(
+      configFor({head:h}),rootConfig(mode),1000)(
+        path,scope,"confirmed_read_only",h,1000);
+    assert.deepEqual(await probe(()=>external(previous)),denied("ROOT_ROLLBACK"));
+    assert.equal(sqlAt(path),0);
+    assert.equal(sqlAt(racePath),0);
+    assert.equal(sqlAt(trustPath),0);
+    for(const mode of ["offline","nonce","wrongKey","tamper"]) {
+      assert.deepEqual(await probe(()=>external(previous,mode)),denied("ROOT_UNAVAILABLE"));
+      assert.equal(sqlAt(path),0);
+    }
+    const rootConflict={...current,expiresAt:current.expiresAt+1};
+    assert.deepEqual(await probe(()=>external(rootConflict)),denied("ROOT_CONFLICT"));
+    assert.equal(sqlAt(path),0);
+    rootState=null;
+    assert.deepEqual(await probe(()=>external(previous)),denied("ROOT_MISSING"));
+    assert.equal(sqlAt(path),0);
+    assert.equal(rootState,null);
+    rootState=pin2;
+    replace(oldPayload,newerAudit);
+    assert.deepEqual(await probe(()=>external(current)),allowed);
+    assert.ok(sqlAt(path)>0);
+    assert.equal(sqlAt(racePath),0);
+    assert.equal(sqlAt(trustPath),0);
+    const nextRootHead={...current,revision:3};
+    replace(oldPayload,oldRow);
+    assert.deepEqual(await probe(()=>external(nextRootHead)),denied("ANCHOR_DIGEST_MISMATCH"));
+    assert.deepEqual(rootState,lookupWatermark("fixture-authority",nextRootHead));
+    assert.equal(rootCalls,9);
+    console.log("Day 124 noon: signed root rollback, unavailable, binding, signature, conflict, missing, match and advance passed.");
+
     replace(oldPayload, newerAudit);
     await check(current, current, "EFFECT_UNKNOWN", "unknown");
     await check(current, current, "FRESH_LOOKUP_VERIFIED");

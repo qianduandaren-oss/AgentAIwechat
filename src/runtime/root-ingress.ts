@@ -73,12 +73,14 @@ export function createRootAdmissionLab(config:{
     permits.add(pinKey(p));
   }
   const nonces=new Set<string>();
-  const audit:Array<Readonly<{clientId:string;deploymentId:string;revision:number;decision:RootDecision}>>=[];
+  const audit:Array<Readonly<{clientId:string;clientKeyId:string;deploymentId:string;revision:number;policySha256:string;aclRevision:number;decision:RootDecision}>>=[];
   let aclRevision=0;
   return {
     revoke(clientId:string,clientKeyId:string) {
       clients.delete(principalKey(clientId,clientKeyId)); aclRevision++;
     },
+    // Trusted fixture inspection only; do not expose this to untrusted RPC.
+    auditRecords() { return Object.freeze(audit.slice()); },
     snapshot(deploymentId:string) {
       return {pin:pins.get(deploymentId),nonceCount:nonces.size,auditCount:audit.length,aclRevision};
     },
@@ -112,7 +114,8 @@ export function createRootAdmissionLab(config:{
         revision===current.revision?(digest===current.policySha256?"MATCH":"CONFLICT"):"ADVANCED";
       nonces.add(nonceKey);
       if(decision==="ADVANCED") pins.set(scope,next);
-      audit.push(Object.freeze({clientId,deploymentId:scope,revision,decision}));
+      audit.push(Object.freeze({clientId,clientKeyId,deploymentId:scope,revision,
+        policySha256:digest,aclRevision,decision}));
       // Receipt signing follows commit. If it fails, the caller sees an unknown
       // outcome; neither the watermark nor consumed nonce is rolled back.
       const request:RootRequest={...next,domain:ROOT_DOMAIN,rootId,keyId:rootKeyId,nonce};

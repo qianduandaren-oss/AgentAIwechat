@@ -1617,3 +1617,7 @@ The existing Day 99 composite regression supplies the Day 107 fixture inputs onl
 ### Day 124 — signed external monotonic root (synthetic NO_GO)
 
 [Root design](docs/day124-morning-independent-monotonic-trust-root.md) and [failure regression](docs/day124-evening-independent-root-failure-regression.md). Run `npm run test:day117-crash` or `npm run test:runtime-integration`. Independent signed root, no local fallback, root receipt pre-read validity, replay, timeout with late commit, and root rollback negative control. In-memory fixture only; no deployed external root or production authorization.
+
+### Day 125 — authenticated root ingress (synthetic NO_GO)
+
+[Ingress design](docs/day125-morning-authenticated-root-ingress.md) and [revocation regression](docs/day125-evening-unauthorized-advance-revocation-regression.md). Run `npm run test:day117-crash` or `npm run test:runtime-integration`. Client signature, scope ACL, exact pin permit, nonce admission, audit ACL revision, revoke-before/after, post-commit receipt failure and lost-nonce negative control. In-memory fixture only; no production authorization, durable replay protection or deployed independent root.

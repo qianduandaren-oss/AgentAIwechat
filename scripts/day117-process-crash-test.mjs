@@ -1050,6 +1050,79 @@ async function verifyAnchorBoundary(path, traceId) {
     assert.deepEqual(admission.snapshot(pin1.deploymentId),beforeDenied);
     console.log("Day 125 noon: signed ingress, scope, exact permit, expiry, replay, positive recovery and zero SQL denial passed.");
 
+    // Day 125 evening: deterministic ordering, not concurrent processes.
+    const makeAdmission=(seed=pin1,signReceipt=signRoot)=>createRootAdmissionLab({
+      rootId:"fixture-independent-root",rootKeyId:"root-key-1",clock:()=>now,
+      signReceipt,clients:[{clientId:"fixture-client",clientKeyId:"client-key-1",
+        publicKeyPem:clientKeys.publicKey.export({type:"spki",format:"pem"}),scopes:[pin1.deploymentId]}],
+      seeds:[seed],permits:[pin1,pin2]
+    });
+    const rootScope=pin1.deploymentId;
+    const beforeRevoke=makeAdmission();
+    const preSigned=wire(pin2,21);
+    beforeRevoke.revoke("fixture-client","client-key-1");
+    const revokedState=beforeRevoke.snapshot(rootScope);
+    assert.equal(revokedState.aclRevision,1);
+    assert.throws(()=>beforeRevoke.handle(preSigned,liveSignal),/INGRESS_UNAUTHENTICATED/);
+    assert.deepEqual(beforeRevoke.snapshot(rootScope),revokedState);
+    assert.deepEqual(beforeRevoke.auditRecords(),[]);
+    const cfgRevoked={...rootConfig(),transport:createSignedRootIngressTransport({
+      clientId:"fixture-client",clientKeyId:"client-key-1",clock:()=>now,sign:signClient,
+      async send(bytes,signal){return beforeRevoke.handle(bytes,signal);}
+    })};
+    assert.deepEqual(await probe(()=>runRoot(current,cfgRevoked)),denied("ROOT_UNAVAILABLE"));
+    assert.equal(sqlAt(path),0);
+    assert.deepEqual(beforeRevoke.snapshot(rootScope),revokedState);
+
+    const afterRevoke=makeAdmission();
+    const committedWire=wire(pin2,22);
+    assert.equal(JSON.parse(new TextDecoder().decode(afterRevoke.handle(committedWire,liveSignal))).payload[7],"ADVANCED");
+    afterRevoke.revoke("fixture-client","client-key-1");
+    const committedState=afterRevoke.snapshot(rootScope);
+    assert.deepEqual(committedState,{pin:pin2,nonceCount:1,auditCount:1,aclRevision:1});
+    assert.throws(()=>afterRevoke.handle(wire(pin2,23),liveSignal),/INGRESS_UNAUTHENTICATED/);
+    assert.deepEqual(afterRevoke.snapshot(rootScope),committedState);
+    const recorded=afterRevoke.auditRecords();
+    assert.ok(Object.isFrozen(recorded)&&Object.isFrozen(recorded[0]));
+    assert.deepEqual(recorded,[{clientId:"fixture-client",clientKeyId:"client-key-1",
+      deploymentId:rootScope,revision:pin2.revision,policySha256:pin2.policySha256,
+      aclRevision:0,decision:"ADVANCED"}]);
+
+    // Root commit happens before receipt signing; an error is not rollback.
+    let failReceipt=true,signAttempts=0,captured;
+    const uncertain=makeAdmission(pin1,bytes=>{
+      signAttempts++;
+      if(failReceipt)throw Error("fixture signing failure");
+      return signRoot(bytes);
+    });
+    const cfgUncertain={...rootConfig(),transport:createSignedRootIngressTransport({
+      clientId:"fixture-client",clientKeyId:"client-key-1",clock:()=>now,sign:signClient,
+      async send(bytes,signal){captured=Uint8Array.from(bytes);return uncertain.handle(bytes,signal);}
+    })};
+    assert.deepEqual(await probe(()=>runRoot(current,cfgUncertain)),denied("ROOT_UNAVAILABLE"));
+    assert.equal(sqlAt(path),0);
+    const failedReceiptWire=captured;
+    const uncertainState=uncertain.snapshot(rootScope);
+    assert.deepEqual(uncertainState,{pin:pin2,nonceCount:1,auditCount:1,aclRevision:0});
+    assert.equal(signAttempts,1);
+    failReceipt=false;
+    assert.throws(()=>uncertain.handle(failedReceiptWire,liveSignal),/INGRESS_REPLAY/);
+    assert.deepEqual(uncertain.snapshot(rootScope),uncertainState);
+    assert.equal(signAttempts,1);
+    assert.deepEqual(await probe(()=>runRoot(current,cfgUncertain)),allowed);
+    assert.ok(sqlAt(path)>0);
+    assert.deepEqual(uncertain.snapshot(rootScope),{pin:pin2,nonceCount:2,auditCount:2,aclRevision:0});
+    assert.deepEqual(uncertain.auditRecords().map(e=>e.decision),["ADVANCED","MATCH"]);
+    assert.equal(signAttempts,2);
+
+    // Negative control: rebuild from the correct pin but lose nonce history.
+    // No process restart is claimed; this is a new in-memory fixture.
+    const rebuilt=makeAdmission(pin2);
+    assert.equal(JSON.parse(new TextDecoder().decode(rebuilt.handle(failedReceiptWire,liveSignal))).payload[7],"MATCH");
+    assert.deepEqual(rebuilt.snapshot(rootScope),{pin:pin2,nonceCount:1,auditCount:1,aclRevision:0});
+    console.log("Day 125 evening: revoke-before/after, audit revision, failed receipt commit, fresh retry and lost nonce control passed.");
+
+
 
     replace(oldPayload, newerAudit);
     await check(current, current, "EFFECT_UNKNOWN", "unknown");

@@ -1000,6 +1000,57 @@ async function verifyAnchorBoundary(path, traceId) {
     assert.equal(sqlAt(trustPath),0);
     console.log("Day 124 evening: root replay, final validity, late commit, fresh observation and root rollback control passed.");
 
+    // Day 125 noon: authenticated client transport, exact permits and atomic
+    // single-isolate admission. This fixture is not deployed or durable.
+    const {createRootAdmissionLab,createSignedRootIngressTransport,signRootIngress} =
+      await import("../dist/runtime/root-ingress.js");
+    const clientKeys=generateKeyPairSync("ed25519");
+    const signClient=bytes=>sign(null,bytes,clientKeys.privateKey).toString("base64");
+    const signRoot=bytes=>sign(null,bytes,rootKeys.privateKey).toString("base64");
+    const admission=createRootAdmissionLab({
+      rootId:"fixture-independent-root",rootKeyId:"root-key-1",clock:()=>now,
+      signReceipt:signRoot,clients:[{clientId:"fixture-client",clientKeyId:"client-key-1",
+        publicKeyPem:clientKeys.publicKey.export({type:"spki",format:"pem"}),scopes:[pin1.deploymentId]}],
+      seeds:[pin1],permits:[pin1,pin2]
+    });
+    const liveSignal=new AbortController().signal;
+    const makeRequest=(pin,n)=>({...pin,domain:"agent.lookup.root.observation.v1",
+      rootId:"fixture-independent-root",keyId:"root-key-1",nonce:n.toString(16).padStart(64,"0")});
+    const wire=(pin,n,signer=signClient,client="fixture-client",start=now-1,end=now+100)=>
+      signRootIngress(makeRequest(pin,n),client,"client-key-1",start,end,signer);
+    const admit=bytes=>admission.handle(bytes,liveSignal);
+    const initial=admission.snapshot(pin1.deploymentId);
+    assert.throws(()=>admit(wire(pin2,1,signRoot)),/INGRESS_UNAUTHENTICATED/);
+    assert.throws(()=>admit(wire(pin2,2,signClient,"unknown-client")),/INGRESS_UNAUTHENTICATED/);
+    assert.throws(()=>admit(wire({...pin2,deploymentId:"other-scope"},3)),/INGRESS_FORBIDDEN/);
+    assert.throws(()=>admit(wire({...pin2,revision:999999},4)),/INGRESS_EVIDENCE_DENIED/);
+    assert.throws(()=>admit(wire({...pin2,policySha256:"a".repeat(64)},5)),/INGRESS_EVIDENCE_DENIED/);
+    assert.throws(()=>admit(wire(pin2,6,signClient,"fixture-client",now-100,now)),/INGRESS_EXPIRED/);
+    assert.deepEqual(admission.snapshot(pin1.deploymentId),initial);
+    const valid=wire(pin2,7);
+    assert.equal(JSON.parse(new TextDecoder().decode(admit(valid))).payload[7],"ADVANCED");
+    assert.deepEqual(admission.snapshot(pin1.deploymentId).pin,pin2);
+    assert.throws(()=>admit(valid),/INGRESS_REPLAY/);
+    assert.equal(admission.snapshot(pin1.deploymentId).nonceCount,1);
+    assert.equal(admission.snapshot(pin1.deploymentId).auditCount,1);
+    const transport=createSignedRootIngressTransport({
+      clientId:"fixture-client",clientKeyId:"client-key-1",clock:()=>now,sign:signClient,
+      async send(bytes,signal){return admission.handle(bytes,signal);}
+    });
+    const secured={...rootConfig(),transport};
+    replace(oldPayload,newerAudit);
+    assert.deepEqual(await probe(()=>runRoot(current,secured)),allowed);
+    assert.ok(sqlAt(path)>0);
+    assert.equal(admission.snapshot(pin1.deploymentId).nonceCount,2);
+    assert.equal(admission.snapshot(pin1.deploymentId).auditCount,2);
+    // A correctly authenticated but unpermitted head cannot enter business SQL.
+    const beforeDenied=admission.snapshot(pin1.deploymentId);
+    assert.deepEqual(await probe(()=>runRoot({...current,revision:999999},secured)),denied("ROOT_UNAVAILABLE"));
+    assert.equal(sqlAt(path),0);
+    assert.deepEqual(admission.snapshot(pin1.deploymentId),beforeDenied);
+    console.log("Day 125 noon: signed ingress, scope, exact permit, expiry, replay, positive recovery and zero SQL denial passed.");
+
+
     replace(oldPayload, newerAudit);
     await check(current, current, "EFFECT_UNKNOWN", "unknown");
     await check(current, current, "FRESH_LOOKUP_VERIFIED");

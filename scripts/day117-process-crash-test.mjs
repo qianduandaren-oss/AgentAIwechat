@@ -1122,6 +1122,47 @@ async function verifyAnchorBoundary(path, traceId) {
     assert.deepEqual(rebuilt.snapshot(rootScope),{pin:pin2,nonceCount:1,auditCount:1,aclRevision:0});
     console.log("Day 125 evening: revoke-before/after, audit revision, failed receipt commit, fresh retry and lost nonce control passed.");
 
+    // Day 126 noon: same signed transport and recovery entry, durable root state.
+    const {provisionSQLiteRootAdmission,openSQLiteRootAdmission} =
+      await import("../dist/runtime/root-ingress.js");
+    const durableDb=new DatabaseSync(path+".day126-root-admission.db");
+    try {
+      const rootIdentity={rootId:"fixture-independent-root",rootKeyId:"root-key-1"};
+      const durableConfig={...rootIdentity,clock:()=>now,signReceipt:signRoot};
+      const seed={...rootIdentity,clients:[{clientId:"fixture-client",clientKeyId:"client-key-1",
+        publicKeyPem:clientKeys.publicKey.export({type:"spki",format:"pem"}),scopes:[rootScope]}],
+        seeds:[pin1],permits:[pin1,pin2]};
+      assert.throws(()=>openSQLiteRootAdmission(durableDb,durableConfig));
+      provisionSQLiteRootAdmission(durableDb,seed);
+      const durable=openSQLiteRootAdmission(durableDb,durableConfig);
+      assert.deepEqual(durable.snapshot(rootScope),{pin:pin1,nonceCount:0,auditCount:0,aclRevision:0});
+      assert.throws(()=>durable.handle(wire({...pin2,revision:999999},101),liveSignal),/INGRESS_EVIDENCE_DENIED/);
+      assert.deepEqual(durable.snapshot(rootScope),{pin:pin1,nonceCount:0,auditCount:0,aclRevision:0});
+      const durableWire=wire(pin2,102);
+      assert.equal(JSON.parse(new TextDecoder().decode(durable.handle(durableWire,liveSignal))).payload[7],"ADVANCED");
+      assert.throws(()=>durable.handle(durableWire,liveSignal),/INGRESS_REPLAY/);
+      assert.deepEqual(durable.snapshot(rootScope),{pin:pin2,nonceCount:1,auditCount:1,aclRevision:0});
+      const durableTransport=createSignedRootIngressTransport({
+        clientId:"fixture-client",clientKeyId:"client-key-1",clock:()=>now,sign:signClient,
+        async send(bytes,signal){return durable.handle(bytes,signal);}
+      });
+      const durableRootCfg={...rootConfig(),transport:durableTransport};
+      assert.deepEqual(await probe(()=>runRoot(current,durableRootCfg)),allowed);
+      assert.ok(sqlAt(path)>0);
+      const committed=durable.snapshot(rootScope);
+      assert.deepEqual(committed,{pin:pin2,nonceCount:2,auditCount:2,aclRevision:0});
+      assert.deepEqual(await probe(()=>runRoot({...current,revision:999999},durableRootCfg)),denied("ROOT_UNAVAILABLE"));
+      assert.equal(sqlAt(path),0);
+      assert.deepEqual(durable.snapshot(rootScope),committed);
+      const records=durableDb.prepare("SELECT revision,digest,acl_revision,decision FROM root_admission_audit ORDER BY seq").all();
+      assert.deepEqual(records.map(r=>[r.revision,r.digest,r.acl_revision,r.decision]),
+        [[pin2.revision,pin2.policySha256,0,"ADVANCED"],[pin2.revision,pin2.policySha256,0,"MATCH"]]);
+      assert.throws(()=>provisionSQLiteRootAdmission(durableDb,seed));
+      assert.deepEqual(durable.snapshot(rootScope),committed);
+      console.log("Day 126 noon: explicit provision, SQLite admission, replay, durable audit and signed recovery passed.");
+    } finally { durableDb.close(); }
+
+
 
 
     replace(oldPayload, newerAudit);

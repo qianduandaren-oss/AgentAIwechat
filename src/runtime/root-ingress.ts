@@ -1,4 +1,5 @@
 /** Day 125: single-process root ingress lab; not a network IAM or durable transaction. */
+import { DatabaseSync } from "node:sqlite";
 import { createPublicKey, verify } from "node:crypto";
 import { ROOT_DOMAIN, rootSigningFields, type RootRequest, type RootDecision,
   type SignedRootConfig } from "./external-root-lookup-authority.js";
@@ -21,6 +22,21 @@ const validPin = (p:Pin) => id(p.deploymentId) && integer(p.revision) && p.revis
 const pinCopy = (p:Pin):Pin => Object.freeze({deploymentId:p.deploymentId,revision:p.revision,policySha256:p.policySha256});
 const pinKey = (p:Pin) => JSON.stringify([p.deploymentId,p.revision,p.policySha256]);
 const principalKey = (clientId:string, keyId:string) => JSON.stringify([clientId,keyId]);
+
+
+function parseIngress(wire:Uint8Array,rootId:string,rootKeyId:string) {
+  if(!(wire instanceof Uint8Array)||wire.byteLength===0||wire.byteLength>8192) throw Error("INGRESS_WIRE_INVALID");
+  const raw=new TextDecoder("utf-8",{fatal:true}).decode(Uint8Array.from(wire));
+  const parsed:unknown=JSON.parse(raw);
+  if(!Array.isArray(parsed)||parsed.length!==2||!Array.isArray(parsed[0])||
+    parsed[0].length!==12||JSON.stringify(parsed)!==raw) throw Error("INGRESS_WIRE_INVALID");
+  const [domain,root,kid,clientId,clientKeyId,op,scope,revision,digest,nonce,issuedAt,expiresAt]=parsed[0] as unknown[];
+  if(domain!==INGRESS_DOMAIN||root!==rootId||kid!==rootKeyId||op!=="observe"||
+    !id(clientId)||!id(clientKeyId)||!id(scope)||!integer(revision)||revision===0||
+    !hash(digest)||!hash(nonce)||!integer(issuedAt)||!integer(expiresAt)||
+    expiresAt<=issuedAt||expiresAt-issuedAt>60_000) throw Error("INGRESS_WIRE_INVALID");
+  return {fields:parsed[0],signature:parsed[1] as unknown,clientId,clientKeyId,scope,revision,digest,nonce,issuedAt,expiresAt};
+}
 
 export function signRootIngress(request:RootRequest, clientId:string, clientKeyId:string,
   issuedAt:number, expiresAt:number, sign:Signer):Uint8Array {
@@ -86,20 +102,11 @@ export function createRootAdmissionLab(config:{
     },
     handle(wire:Uint8Array,signal:AbortSignal):Uint8Array {
       signal.throwIfAborted();
-      if(!(wire instanceof Uint8Array)||wire.byteLength===0||wire.byteLength>8192) throw Error("INGRESS_WIRE_INVALID");
-      const raw=new TextDecoder("utf-8",{fatal:true}).decode(Uint8Array.from(wire));
-      const parsed:unknown=JSON.parse(raw);
-      if(!Array.isArray(parsed)||parsed.length!==2||!Array.isArray(parsed[0])||
-        parsed[0].length!==12||JSON.stringify(parsed)!==raw) throw Error("INGRESS_WIRE_INVALID");
-      const [domain,root,kid,clientId,clientKeyId,op,scope,revision,digest,nonce,issuedAt,expiresAt]=parsed[0] as unknown[];
-      if(domain!==INGRESS_DOMAIN||root!==rootId||kid!==rootKeyId||op!=="observe"||
-        !id(clientId)||!id(clientKeyId)||!id(scope)||!integer(revision)||revision===0||
-        !hash(digest)||!hash(nonce)||!integer(issuedAt)||!integer(expiresAt)||
-        expiresAt<=issuedAt||expiresAt-issuedAt>60_000) throw Error("INGRESS_WIRE_INVALID");
+      const {fields,signature,clientId,clientKeyId,scope,revision,digest,nonce,issuedAt,expiresAt}=parseIngress(wire,rootId,rootKeyId);
       const now=clock();
       if(!integer(now)||!integer(now+30_000)||now<issuedAt||now>=expiresAt) throw Error("INGRESS_EXPIRED");
       const client=clients.get(principalKey(clientId,clientKeyId));
-      if(!client||!verify(null,encode(parsed[0]),client.pem,decodeSignature(parsed[1])))
+      if(!client||!verify(null,encode(fields),client.pem,decodeSignature(signature)))
         throw Error("INGRESS_UNAUTHENTICATED");
       // No await, user callback or remote I/O between ACL lookup and commit.
       if(!client.scopes.has(scope)) throw Error("INGRESS_FORBIDDEN");
@@ -120,6 +127,122 @@ export function createRootAdmissionLab(config:{
       // outcome; neither the watermark nor consumed nonce is rolled back.
       const request:RootRequest={...next,domain:ROOT_DOMAIN,rootId,keyId:rootKeyId,nonce};
       const payload=rootSigningFields(request,decision,now,now+30_000);
+      return encode({payload,signatureBase64:signReceipt(encode(payload))});
+    }
+  };
+}
+
+/** Day 126: dedicated trusted connection; opt-in SQLite lab, not a deployed
+ * service or protection against restoration of the entire root database. */
+type DurableRootConfig={rootId:string;rootKeyId:string;clock:()=>number;signReceipt:Signer};
+type RootSeed={rootId:string;rootKeyId:string;clients:readonly Client[];seeds:readonly Pin[];permits:readonly Pin[]};
+function rootTx<T>(db:DatabaseSync,fn:()=>T):T {
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    const value=fn();
+    db.exec("COMMIT");
+    return value;
+  } catch(error) {
+    try { db.exec("ROLLBACK"); } catch { /* preserve original failure */ }
+    throw error;
+  }
+}
+const count=(db:DatabaseSync,sql:string)=>(db.prepare(sql).get() as {n:number}).n;
+function readMeta(db:DatabaseSync,rootId:string,rootKeyId:string):number {
+  const row=db.prepare("SELECT root_id,root_key_id,schema_version,acl_revision FROM root_meta WHERE singleton=1").get() as
+    {root_id:string;root_key_id:string;schema_version:number;acl_revision:number}|undefined;
+  if(!row||row.root_id!==rootId||row.root_key_id!==rootKeyId||row.schema_version!==1||!integer(row.acl_revision))
+    throw Error("INGRESS_DB_IDENTITY");
+  return row.acl_revision;
+}
+function readPin(db:DatabaseSync,scope:string):Pin|undefined {
+  const row=db.prepare("SELECT deployment_id AS deploymentId,revision,digest AS policySha256 FROM root_watermarks WHERE deployment_id=?").get(scope) as Pin|undefined;
+  if(row&&!validPin(row)) throw Error("INGRESS_DB_PIN_INVALID");
+  return row?pinCopy(row):undefined;
+}
+/** Explicit trusted setup; never called by open/handle. Existing schema is not replaced. */
+export function provisionSQLiteRootAdmission(db:DatabaseSync,seed:RootSeed):void {
+  if(!id(seed.rootId)||!id(seed.rootKeyId)) throw Error("INGRESS_CONFIG_INVALID");
+  db.exec("PRAGMA busy_timeout=100; PRAGMA synchronous=FULL");
+  rootTx(db,()=>{
+    db.exec(`
+      CREATE TABLE root_meta(singleton INTEGER PRIMARY KEY CHECK(singleton=1),root_id TEXT NOT NULL,root_key_id TEXT NOT NULL,schema_version INTEGER NOT NULL,acl_revision INTEGER NOT NULL);
+      CREATE TABLE root_client_keys(client_id TEXT NOT NULL,key_id TEXT NOT NULL,pem TEXT NOT NULL,PRIMARY KEY(client_id,key_id));
+      CREATE TABLE root_client_scopes(client_id TEXT NOT NULL,key_id TEXT NOT NULL,scope TEXT NOT NULL,PRIMARY KEY(client_id,key_id,scope));
+      CREATE TABLE root_permits(scope TEXT NOT NULL,revision INTEGER NOT NULL,digest TEXT NOT NULL,PRIMARY KEY(scope,revision,digest));
+      CREATE TABLE root_watermarks(deployment_id TEXT PRIMARY KEY,revision INTEGER NOT NULL,digest TEXT NOT NULL);
+      CREATE TABLE root_nonces(client_id TEXT NOT NULL,nonce TEXT NOT NULL,expires_at INTEGER NOT NULL,PRIMARY KEY(client_id,nonce));
+      CREATE TABLE root_admission_audit(seq INTEGER PRIMARY KEY,client_id TEXT NOT NULL,key_id TEXT NOT NULL,scope TEXT NOT NULL,revision INTEGER NOT NULL,digest TEXT NOT NULL,acl_revision INTEGER NOT NULL,decision TEXT NOT NULL,nonce TEXT NOT NULL,UNIQUE(client_id,nonce));
+    `);
+    db.prepare("INSERT INTO root_meta VALUES(1,?,?,1,0)").run(seed.rootId,seed.rootKeyId);
+    for(const c of seed.clients) {
+      if(!id(c.clientId)||!id(c.clientKeyId)||!c.scopes.every(id)||
+        !c.publicKeyPem.startsWith("-----BEGIN PUBLIC KEY-----")||
+        createPublicKey(c.publicKeyPem).asymmetricKeyType!=="ed25519")throw Error("INGRESS_CONFIG_INVALID");
+      db.prepare("INSERT INTO root_client_keys VALUES(?,?,?)").run(c.clientId,c.clientKeyId,c.publicKeyPem);
+      for(const scope of new Set(c.scopes))db.prepare("INSERT INTO root_client_scopes VALUES(?,?,?)").run(c.clientId,c.clientKeyId,scope);
+    }
+    for(const p of seed.seeds) {
+      if(!validPin(p))throw Error("INGRESS_CONFIG_INVALID");
+      db.prepare("INSERT INTO root_watermarks VALUES(?,?,?)").run(p.deploymentId,p.revision,p.policySha256);
+    }
+    for(const p of seed.permits) {
+      if(!validPin(p))throw Error("INGRESS_CONFIG_INVALID");
+      db.prepare("INSERT OR IGNORE INTO root_permits VALUES(?,?,?)").run(p.deploymentId,p.revision,p.policySha256);
+    }
+  });
+}
+/** Connection ownership/file identity are trusted caller responsibilities.
+ * Clock must be synchronous and non-reentrant. No nonce GC. */
+export function openSQLiteRootAdmission(db:DatabaseSync,config:DurableRootConfig) {
+  const {rootId,rootKeyId,clock,signReceipt}=config;
+  if(!id(rootId)||!id(rootKeyId))throw Error("INGRESS_CONFIG_INVALID");
+  readMeta(db,rootId,rootKeyId);
+  db.exec("PRAGMA busy_timeout=100; PRAGMA synchronous=FULL");
+  return {
+    revoke(clientId:string,clientKeyId:string) {
+      rootTx(db,()=>{
+        const revision=readMeta(db,rootId,rootKeyId);
+        if(!integer(revision+1))throw Error("INGRESS_ACL_OVERFLOW");
+        db.prepare("DELETE FROM root_client_scopes WHERE client_id=? AND key_id=?").run(clientId,clientKeyId);
+        db.prepare("DELETE FROM root_client_keys WHERE client_id=? AND key_id=?").run(clientId,clientKeyId);
+        db.prepare("UPDATE root_meta SET acl_revision=? WHERE singleton=1").run(revision+1);
+      });
+    },
+    snapshot(scope:string) {
+      return rootTx(db,()=>({
+        pin:readPin(db,scope),
+        nonceCount:count(db,"SELECT COUNT(*) AS n FROM root_nonces"),
+        auditCount:count(db,"SELECT COUNT(*) AS n FROM root_admission_audit"),
+        aclRevision:readMeta(db,rootId,rootKeyId)
+      }));
+    },
+    handle(wire:Uint8Array,signal:AbortSignal):Uint8Array {
+      signal.throwIfAborted();
+      const {fields,signature,clientId,clientKeyId,scope,revision,digest,nonce,issuedAt,expiresAt}=parseIngress(wire,rootId,rootKeyId);
+      const next=pinCopy({deploymentId:scope,revision,policySha256:digest});
+      const result=rootTx(db,()=>{
+        const aclRevision=readMeta(db,rootId,rootKeyId);
+        const now=clock();
+        if(!integer(now)||!integer(now+30_000)||now<issuedAt||now>=expiresAt)throw Error("INGRESS_EXPIRED");
+        const key=db.prepare("SELECT pem FROM root_client_keys WHERE client_id=? AND key_id=?").get(clientId,clientKeyId) as {pem:string}|undefined;
+        if(!key||!verify(null,encode(fields),key.pem,decodeSignature(signature)))throw Error("INGRESS_UNAUTHENTICATED");
+        if(!db.prepare("SELECT 1 FROM root_client_scopes WHERE client_id=? AND key_id=? AND scope=?").get(clientId,clientKeyId,scope))throw Error("INGRESS_FORBIDDEN");
+        if(!db.prepare("SELECT 1 FROM root_permits WHERE scope=? AND revision=? AND digest=?").get(scope,revision,digest))throw Error("INGRESS_EVIDENCE_DENIED");
+        if(db.prepare("SELECT 1 FROM root_nonces WHERE client_id=? AND nonce=?").get(clientId,nonce))throw Error("INGRESS_REPLAY");
+        if(count(db,"SELECT COUNT(*) AS n FROM root_nonces")>=10_000)throw Error("INGRESS_CAPACITY");
+        signal.throwIfAborted();
+        const current=readPin(db,scope);
+        const decision:RootDecision=!current?"MISSING":revision<current.revision?"ROLLBACK":
+          revision===current.revision?(digest===current.policySha256?"MATCH":"CONFLICT"):"ADVANCED";
+        db.prepare("INSERT INTO root_nonces VALUES(?,?,?)").run(clientId,nonce,expiresAt);
+        if(decision==="ADVANCED")db.prepare("UPDATE root_watermarks SET revision=?,digest=? WHERE deployment_id=?").run(revision,digest,scope);
+        db.prepare("INSERT INTO root_admission_audit(client_id,key_id,scope,revision,digest,acl_revision,decision,nonce) VALUES(?,?,?,?,?,?,?,?)")
+          .run(clientId,clientKeyId,scope,revision,digest,aclRevision,decision,nonce);
+        return {decision,now};
+      });
+      const request:RootRequest={...next,domain:ROOT_DOMAIN,rootId,keyId:rootKeyId,nonce};
+      const payload=rootSigningFields(request,result.decision,result.now,result.now+30_000);
       return encode({payload,signatureBase64:signReceipt(encode(payload))});
     }
   };

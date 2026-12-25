@@ -1162,6 +1162,92 @@ async function verifyAnchorBoundary(path, traceId) {
       console.log("Day 126 noon: explicit provision, SQLite admission, replay, durable audit and signed recovery passed.");
     } finally { durableDb.close(); }
 
+    // Day 126 evening: fault injection, persistent replay and lock contention.
+    // All files are disposable; close/reopen is not a process-kill test.
+    const eveningPath=path+".day126-evening.db";
+    const backupRoot=eveningPath+".backup";
+    const eveningIdentity={rootId:"fixture-independent-root",rootKeyId:"root-key-1"};
+    const eveningSeed={...eveningIdentity,clients:[{clientId:"fixture-client",clientKeyId:"client-key-1",
+      publicKeyPem:clientKeys.publicKey.export({type:"spki",format:"pem"}),scopes:[rootScope]}],
+      seeds:[pin1],permits:[pin1,pin2]};
+    let signingFails=false, receiptAttempts=0;
+    const eveningCfg={...eveningIdentity,clock:()=>now,signReceipt:bytes=>{
+      receiptAttempts++;
+      if(signingFails)throw Error("fixture receipt failure");
+      return signRoot(bytes);
+    }};
+    const bootstrapDb=new DatabaseSync(eveningPath);
+    try { provisionSQLiteRootAdmission(bootstrapDb,eveningSeed); }
+    finally { bootstrapDb.close(); }
+    assert.equal(existsSync(eveningPath+"-wal"),false);
+    assert.equal(existsSync(eveningPath+"-journal"),false);
+    await copyFile(eveningPath,backupRoot);
+    const firstDb=new DatabaseSync(eveningPath);
+    const testWire=wire(pin2,201);
+    const startState={pin:pin1,nonceCount:0,auditCount:0,aclRevision:0};
+    const committedRoot={pin:pin2,nonceCount:1,auditCount:1,aclRevision:0};
+    try {
+      const first=openSQLiteRootAdmission(firstDb,eveningCfg);
+      firstDb.exec("CREATE TRIGGER day126_fault BEFORE INSERT ON root_admission_audit BEGIN SELECT RAISE(ABORT,'fixture audit fault'); END");
+      assert.throws(()=>first.handle(testWire,liveSignal),/fixture audit fault/);
+      assert.deepEqual(first.snapshot(rootScope),startState);
+      assert.equal(receiptAttempts,0);
+      firstDb.exec("DROP TRIGGER day126_fault");
+      const locker=new DatabaseSync(eveningPath);
+      try {
+        locker.exec("BEGIN IMMEDIATE");
+        try { assert.throws(()=>first.handle(testWire,liveSignal),/locked|busy/i); }
+        finally { locker.exec("ROLLBACK"); }
+      } finally { locker.close(); }
+      assert.deepEqual(first.snapshot(rootScope),startState);
+      assert.equal(receiptAttempts,0);
+      signingFails=true;
+      assert.throws(()=>first.handle(testWire,liveSignal),/fixture receipt failure/);
+      assert.deepEqual(first.snapshot(rootScope),committedRoot);
+      assert.equal(receiptAttempts,1);
+    } finally { firstDb.close(); }
+    signingFails=false;
+    const reopenDb=new DatabaseSync(eveningPath);
+    try {
+      const reopened=openSQLiteRootAdmission(reopenDb,eveningCfg);
+      assert.deepEqual(reopened.snapshot(rootScope),committedRoot);
+      assert.throws(()=>reopened.handle(testWire,liveSignal),/INGRESS_REPLAY/);
+      assert.equal(receiptAttempts,1);
+      const peerDb=new DatabaseSync(eveningPath);
+      try {
+        const peer=openSQLiteRootAdmission(peerDb,eveningCfg);
+        assert.throws(()=>peer.handle(testWire,liveSignal),/INGRESS_REPLAY/);
+        const transport=createSignedRootIngressTransport({
+          clientId:"fixture-client",clientKeyId:"client-key-1",clock:()=>now,sign:signClient,
+          async send(bytes,signal){return peer.handle(bytes,signal);}
+        });
+        replace(oldPayload,newerAudit);
+        assert.deepEqual(await probe(()=>runRoot(current,{...rootConfig(),transport})),allowed);
+        assert.ok(sqlAt(path)>0);
+        assert.equal(receiptAttempts,2);
+        assert.deepEqual(reopened.snapshot(rootScope),{...committedRoot,nonceCount:2,auditCount:2});
+        reopened.revoke("fixture-client","client-key-1");
+        assert.throws(()=>peer.handle(wire(pin2,202),liveSignal),/INGRESS_UNAUTHENTICATED/);
+        assert.deepEqual(await probe(()=>runRoot(current,{...rootConfig(),transport})),denied("ROOT_UNAVAILABLE"));
+        assert.equal(sqlAt(path),0);
+        assert.deepEqual(peer.snapshot(rootScope),{...committedRoot,nonceCount:2,auditCount:2,aclRevision:1});
+        assert.equal(receiptAttempts,2);
+      } finally { peerDb.close(); }
+    } finally { reopenDb.close(); }
+    // Negative control: restoring the entire closed root restores ACL and nonce history too.
+    assert.equal(existsSync(eveningPath+"-wal"),false);
+    assert.equal(existsSync(eveningPath+"-journal"),false);
+    await copyFile(backupRoot,eveningPath);
+    const restoredDb=new DatabaseSync(eveningPath);
+    try {
+      const restored=openSQLiteRootAdmission(restoredDb,eveningCfg);
+      assert.deepEqual(restored.snapshot(rootScope),startState);
+      assert.equal(JSON.parse(new TextDecoder().decode(restored.handle(testWire,liveSignal))).payload[7],"ADVANCED");
+      assert.deepEqual(restored.snapshot(rootScope),committedRoot);
+    } finally { restoredDb.close(); }
+    console.log("Day 126 evening: audit rollback, write contention, failed receipt, reopen replay, peer revoke and whole-root rollback control passed.");
+
+
 
 
 

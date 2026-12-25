@@ -1621,3 +1621,7 @@ The existing Day 99 composite regression supplies the Day 107 fixture inputs onl
 ### Day 125 — authenticated root ingress (synthetic NO_GO)
 
 [Ingress design](docs/day125-morning-authenticated-root-ingress.md) and [revocation regression](docs/day125-evening-unauthorized-advance-revocation-regression.md). Run `npm run test:day117-crash` or `npm run test:runtime-integration`. Client signature, scope ACL, exact pin permit, nonce admission, audit ACL revision, revoke-before/after, post-commit receipt failure and lost-nonce negative control. In-memory fixture only; no production authorization, durable replay protection or deployed independent root.
+
+### Day 126 / Week 18 — durable root admission and checkpoint (synthetic NO_GO)
+
+[Regression and Week 18 checkpoint](docs/day126-evening-durable-replay-crash-regression.md). Same-transaction ACL/permit/nonce/watermark/audit; fault injection, competing write lock, post-commit receipt failure, close/reopen replay, cross-connection revocation and whole-root rollback negative control. Run `npm run test:day117-crash` or `npm run test:runtime-integration`. No deployment or root anti-rollback claim; verify CI by code SHA.

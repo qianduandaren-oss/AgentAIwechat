@@ -1247,6 +1247,58 @@ async function verifyAnchorBoundary(path, traceId) {
     } finally { restoredDb.close(); }
     console.log("Day 126 evening: audit rollback, write contention, failed receipt, reopen replay, peer revoke and whole-root rollback control passed.");
 
+    // Day 127 noon: opt-in offline sealed startup gate; synthetic independent witness.
+    const {canonicalRootStateDigest,openVerifiedRootAdmission,recoveryWitnessFields}=
+      await import("../dist/runtime/root-recovery-startup.js");
+    const sealedDb=new DatabaseSync(path+".day127-sealed.db");
+    const staleDb=new DatabaseSync(path+".day127-stale.db");
+    const witnessKeys=generateKeyPairSync("ed25519");
+    let gateReceipts=0;
+    const gateConfig={...eveningIdentity,clock:()=>now,signReceipt:bytes=>{
+      gateReceipts++;return signRoot(bytes);
+    }};
+    try{
+      provisionSQLiteRootAdmission(sealedDb,eveningSeed);
+      provisionSQLiteRootAdmission(staleDb,eveningSeed);
+      const oldDigest=canonicalRootStateDigest(sealedDb,eveningIdentity.rootId,eveningIdentity.rootKeyId);
+      assert.equal(oldDigest,canonicalRootStateDigest(staleDb,eveningIdentity.rootId,eveningIdentity.rootKeyId));
+      // Trusted fixture setup seals a known-current DB; never seed witness from restored candidates.
+      openSQLiteRootAdmission(sealedDb,gateConfig).handle(wire(pin2,301),liveSignal);
+      const sealedDigest=canonicalRootStateDigest(sealedDb,eveningIdentity.rootId,eveningIdentity.rootKeyId);
+      assert.notEqual(oldDigest,sealedDigest);
+      assert.equal(sealedDigest,canonicalRootStateDigest(sealedDb,eveningIdentity.rootId,eveningIdentity.rootKeyId));
+      const witness={
+        keyId:"fixture-witness-key",publicKeyPem:witnessKeys.publicKey.export({type:"spki",format:"pem"}),
+        spkiSha256:createHash("sha256").update(witnessKeys.publicKey.export({type:"spki",format:"der"})).digest("hex"),
+        async fetch(request,signal){
+          signal.throwIfAborted();
+          const fields=recoveryWitnessFields(request,"fixture-witness-key",2,sealedDigest,"SEALED",true,now,now+30000);
+          const payload=new TextEncoder().encode(JSON.stringify(fields));
+          return new TextEncoder().encode(JSON.stringify([fields,sign(null,payload,witnessKeys.privateKey).toString("base64")]));
+        }
+      };
+      const beforeGate=gateReceipts;
+      await assert.rejects(openVerifiedRootAdmission(staleDb,gateConfig,witness),/ROOT_RECOVERY_STATE_MISMATCH/);
+      assert.equal(gateReceipts,beforeGate);
+      assert.equal(canonicalRootStateDigest(staleDb,eveningIdentity.rootId,eveningIdentity.rootKeyId),oldDigest);
+      const opened=await openVerifiedRootAdmission(sealedDb,gateConfig,witness);
+      assert.equal(gateReceipts,beforeGate);
+      assert.deepEqual(opened.snapshot(rootScope),{pin:pin2,nonceCount:1,auditCount:1,aclRevision:0});
+      const transport=createSignedRootIngressTransport({
+        clientId:"fixture-client",clientKeyId:"client-key-1",clock:()=>now,sign:signClient,
+        async send(bytes,signal){return opened.handle(bytes,signal);}
+      });
+      replace(oldPayload,newerAudit);
+      assert.deepEqual(await probe(()=>runRoot(current,{...rootConfig(),transport})),allowed);
+      assert.ok(sqlAt(path)>0);
+      assert.equal(gateReceipts,beforeGate+1);
+      // Serving changed the state; reusing the old seal must now fail.
+      await assert.rejects(openVerifiedRootAdmission(sealedDb,gateConfig,witness),/ROOT_RECOVERY_STATE_MISMATCH/);
+      assert.equal(gateReceipts,beforeGate+1);
+      console.log("Day 127 noon: canonical state, signed sealed startup, stale rejection and recovery handoff passed.");
+    }finally{sealedDb.close();staleDb.close();}
+
+
 
 
 

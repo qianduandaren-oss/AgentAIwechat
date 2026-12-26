@@ -1,0 +1,20 @@
+# Day 127 morning — Root Recovery Integrity & Operational Boundary
+
+2026-12-26 / Week 19. Design only; opt-in SQLite lab; production NO_GO.
+
+## Verified starting point
+main 7eb904b513b3797a782b16da89f6b721e2cf2a6b; Day 126 evening article and docs, root-ingress.ts and scripts/day117-process-crash-test.mjs reread. Runtime Tests 51767799034 and Baseline Evidence 51767799041 completed successfully. Baseline job 160037768965 logs identify the exact checkout and seven exit codes 0, evidenceValid=true, CANDIDATE_PASS, publishAuthorized=false. Artifact 17841461533 not independently downloaded. Day 127 article paths initially 404.
+
+Day 126 negative control: restoring an old closed root file restores both revoked keys and consumed nonce history. Existing openSQLiteRootAdmission validates root identity/schema, not freshness. snapshot(scope) exposes one pin, counts and ACL revision; it cannot commit to complete root state.
+
+## Design: sealed-state recovery gate
+Keep existing transport and receipt format; don't alter production/legacy entry. Only consider startup while the root is offline with exclusive operational ownership of the database and no writers; no request handling until validation. Do not auto-provision on failure. SQLite integrity_check detects structural inconsistency, not historical freshness. Validate expected schema (including absence of unexpected triggers), typed logical rows and constraints in one stable transaction. Deterministic SHA-256 over domain-separated canonical JSON arrays with fixed table order, explicit column order, row order by primary key, safe integer/string validation; include complete root_meta, root_client_keys, root_client_scopes, root_permits, root_watermarks, root_nonces, root_admission_audit, and exact expected schema fingerprint. No secrets, no raw DB contents in logs. Counts alone insufficient. No nonce GC today.
+
+Independent recovery witness contract (design, not implemented): authenticated fresh response tied to a new random challenge, pinned witness key and expected root identity, with latest externally maintained generation and complete state digest; purpose/domain and validity window bound by signature. A valid old signed checkpoint is insufficient. Witness must report a sealed/quiescent state with no possibility of newer unaccounted commits under the operational protocol. Otherwise startup quarantined even if digest matches. Initial witness setup is trusted administration; never seed a witness from an unverified restored DB. Independent witness rollback is outside this lab.
+
+Decision: missing/invalid/expired/wrong challenge or identity -> ROOT_RECOVERY_EVIDENCE_INVALID; unreachable -> ROOT_RECOVERY_UNAVAILABLE; not sealed/unknown outstanding commits -> ROOT_RECOVERY_UNCERTAIN; structural/schema failure -> ROOT_RECOVERY_INTEGRITY_FAILED; digest mismatch in either direction -> ROOT_RECOVERY_STATE_MISMATCH; all checks pass -> READY for the isolated lab only. Error labels proposed, not existing public enums. No business SQL, no root receipt signing or handler publication on rejection. Bind checked connection to startup handoff, require trusted exclusive ownership; a checked file replaced afterward or an unguarded legacy entry defeats startup-only protection.
+
+## Noon and evening plan
+Noon: design/implement canonical state projection and gated startup adapter alongside root-ingress.ts using Day 126 fixture, synthetic external current checkpoint/challenge proof. Evening: closed-root backup rollback, ACL-only change, equal-count nonce/digest substitution, replay/wrong challenge, unavailable witness, local ahead and unsealed cases, positive sealed current state. Verify rejection before signing/serving, and run SHA-bound baseline. No true independent service, continuous checkpoint protocol, real exclusive OS fence or remote IAM claim. An independent checkpoint lag after commit requires quarantine and reconciliation, never automatic reseed or rollback. Day 129 addresses independent audit anchors/commit protocol; Day 128 addresses nonce lifecycle.
+
+Reference: https://www.sqlite.org/pragma.html#pragma_integrity_check ; https://www.sqlite.org/howtocorrupt.html

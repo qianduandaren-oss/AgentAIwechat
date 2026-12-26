@@ -51,6 +51,10 @@ export function canonicalRootStateDigest(db:DatabaseSync,rootId:string,rootKeyId
   try{
     if(!id(rootId)||!id(rootKeyId))throw Error("identity");
     db.exec("BEGIN IMMEDIATE"); begun=true;
+    // The legacy handler uses unqualified table names; reject TEMP shadowing/attachments.
+    const databases=db.prepare("PRAGMA database_list").all() as Record<string,unknown>[];
+    if(databases.some(r=>r.name!=="main"&&r.name!=="temp")||
+       db.prepare("SELECT name FROM temp.sqlite_schema LIMIT 1").all().length!==0)throw Error("connection");
     const integrity=db.prepare("PRAGMA main.integrity_check").all() as Record<string,unknown>[];
     if(integrity.length!==1||Object.values(integrity[0])[0]!=="ok"||
        db.prepare("PRAGMA main.foreign_key_check").all().length!==0)throw Error("integrity");

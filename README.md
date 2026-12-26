@@ -1625,3 +1625,7 @@ The existing Day 99 composite regression supplies the Day 107 fixture inputs onl
 ### Day 126 / Week 18 — durable root admission and checkpoint (synthetic NO_GO)
 
 [Regression and Week 18 checkpoint](docs/day126-evening-durable-replay-crash-regression.md). Same-transaction ACL/permit/nonce/watermark/audit; fault injection, competing write lock, post-commit receipt failure, close/reopen replay, cross-connection revocation and whole-root rollback negative control. Run `npm run test:day117-crash` or `npm run test:runtime-integration`. No deployment or root anti-rollback claim; verify CI by code SHA.
+
+### Day 127 — sealed root recovery startup (synthetic NO_GO)
+
+[Startup design](docs/day127-morning-root-recovery-integrity.md) and [stale root regression](docs/day127-evening-stale-root-recovery-regression.md). Canonical seven-table digest, pinned witness challenge and sealed/no-pending proof, second digest, closed-file rollback, same-count edits, invalid proof, late witness and TEMP shadow regression. Run `npm run test:day117-crash` or `npm run test:runtime-integration`; verify CI by code SHA 458621f. Offline fixture only; no online seal coordination, enforced exclusive ownership, bypass migration or production authorization.

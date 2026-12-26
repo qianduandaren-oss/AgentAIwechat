@@ -1281,6 +1281,123 @@ async function verifyAnchorBoundary(path, traceId) {
       await assert.rejects(openVerifiedRootAdmission(staleDb,gateConfig,witness),/ROOT_RECOVERY_STATE_MISMATCH/);
       assert.equal(gateReceipts,beforeGate);
       assert.equal(canonicalRootStateDigest(staleDb,eveningIdentity.rootId,eveningIdentity.rootKeyId),oldDigest);
+      // Day 127 evening: actual closed-file restore, same-count edits and invalid evidence.
+      // All changes below are isolated fixture changes, never a production recovery procedure.
+      const recoveryFile=path+".day127-restore.db", recoveryBackup=recoveryFile+".backup";
+      const bootstrap=new DatabaseSync(recoveryFile);
+      try{provisionSQLiteRootAdmission(bootstrap,eveningSeed);}
+      finally{bootstrap.close();}
+      assert.equal(existsSync(recoveryFile+"-wal"),false);
+      assert.equal(existsSync(recoveryFile+"-journal"),false);
+      await copyFile(recoveryFile,recoveryBackup);
+      const liveDb=new DatabaseSync(recoveryFile);
+      try{
+        openSQLiteRootAdmission(liveDb,{...gateConfig,signReceipt:signRoot}).handle(wire(pin2,301),liveSignal);
+        assert.equal(canonicalRootStateDigest(liveDb,eveningIdentity.rootId,eveningIdentity.rootKeyId),sealedDigest);
+      }finally{liveDb.close();}
+      assert.equal(existsSync(recoveryFile+"-wal"),false);
+      assert.equal(existsSync(recoveryFile+"-journal"),false);
+      await copyFile(recoveryBackup,recoveryFile);
+      const restored=new DatabaseSync(recoveryFile);
+      try{
+        assert.equal(Object.values(restored.prepare("PRAGMA integrity_check").get())[0],"ok");
+        assert.equal(canonicalRootStateDigest(restored,eveningIdentity.rootId,eveningIdentity.rootKeyId),oldDigest);
+        await assert.rejects(openVerifiedRootAdmission(restored,gateConfig,witness),/ROOT_RECOVERY_STATE_MISMATCH/);
+        const refusedTransport=createSignedRootIngressTransport({
+          clientId:"fixture-client",clientKeyId:"client-key-1",clock:()=>now,sign:signClient,
+          async send(bytes,signal){
+            const handler=await openVerifiedRootAdmission(restored,gateConfig,witness);
+            return handler.handle(bytes,signal);
+          }
+        });
+        replace(oldPayload,newerAudit);
+        assert.deepEqual(await probe(()=>runRoot(current,{...rootConfig(),transport:refusedTransport})),denied("ROOT_UNAVAILABLE"));
+        assert.equal(sqlAt(path),0);
+        assert.equal(canonicalRootStateDigest(restored,eveningIdentity.rootId,eveningIdentity.rootKeyId),oldDigest);
+      }finally{restored.close();}
+      assert.equal(gateReceipts,beforeGate);
+
+      const digestNow=()=>canonicalRootStateDigest(sealedDb,eveningIdentity.rootId,eveningIdentity.rootKeyId);
+      const permitCount=()=>sealedDb.prepare("SELECT COUNT(*) AS n FROM root_permits").get().n;
+      const originalCount=permitCount();
+      const changedDigest=(pin2.policySha256[0]==="a"?"b":"a")+pin2.policySha256.slice(1);
+      sealedDb.prepare("UPDATE root_permits SET digest=? WHERE scope=? AND revision=? AND digest=?")
+        .run(changedDigest,rootScope,pin2.revision,pin2.policySha256);
+      assert.equal(permitCount(),originalCount);
+      assert.notEqual(digestNow(),sealedDigest);
+      await assert.rejects(openVerifiedRootAdmission(sealedDb,gateConfig,witness),/ROOT_RECOVERY_STATE_MISMATCH/);
+      sealedDb.prepare("UPDATE root_permits SET digest=? WHERE scope=? AND revision=? AND digest=?")
+        .run(pin2.policySha256,rootScope,pin2.revision,changedDigest);
+      assert.equal(digestNow(),sealedDigest);
+
+      // Preserve row counts and audit linkage while changing a consumed request's expiry.
+      const nonceRow=sealedDb.prepare("SELECT client_id,nonce,expires_at FROM root_nonces").get();
+      const nonceCount=()=>sealedDb.prepare("SELECT COUNT(*) AS n FROM root_nonces").get().n;
+      const originalNonceCount=nonceCount();
+      sealedDb.prepare("UPDATE root_nonces SET expires_at=? WHERE client_id=? AND nonce=?")
+        .run(nonceRow.expires_at+1,nonceRow.client_id,nonceRow.nonce);
+      assert.equal(nonceCount(),originalNonceCount);
+      assert.notEqual(digestNow(),sealedDigest);
+      await assert.rejects(openVerifiedRootAdmission(sealedDb,gateConfig,witness),/ROOT_RECOVERY_STATE_MISMATCH/);
+      sealedDb.prepare("UPDATE root_nonces SET expires_at=? WHERE client_id=? AND nonce=?")
+        .run(nonceRow.expires_at,nonceRow.client_id,nonceRow.nonce);
+      assert.equal(digestNow(),sealedDigest);
+
+      const signedProof=(request,overrides={},privateKey=witnessKeys.privateKey)=>{
+        const fields=recoveryWitnessFields(request,witness.keyId,2,sealedDigest,
+          "SEALED",true,now,now+30000);
+        for(const [index,value] of Object.entries(overrides))fields[Number(index)]=value;
+        const bytes=new TextEncoder().encode(JSON.stringify(fields));
+        return new TextEncoder().encode(JSON.stringify([fields,sign(null,bytes,privateKey).toString("base64")]));
+      };
+      const wrongKey=generateKeyPairSync("ed25519");
+      for(const [overrides,key,reason] of [
+        [{4:"0".repeat(64)},witnessKeys.privateKey,"EVIDENCE_INVALID"],
+        [{9:now-30000,10:now},witnessKeys.privateKey,"EVIDENCE_INVALID"],
+        [{},wrongKey.privateKey,"EVIDENCE_INVALID"],
+        [{7:"UNSEALED"},witnessKeys.privateKey,"UNCERTAIN"],
+        [{8:false},witnessKeys.privateKey,"UNCERTAIN"]
+      ]){
+        await assert.rejects(openVerifiedRootAdmission(sealedDb,gateConfig,{
+          ...witness,async fetch(request){return signedProof(request,overrides,key);}
+        }),new RegExp("ROOT_RECOVERY_"+reason));
+        assert.equal(digestNow(),sealedDigest);
+        assert.equal(gateReceipts,beforeGate);
+      }
+      let lateResolve, lateSignal;
+      await assert.rejects(openVerifiedRootAdmission(sealedDb,gateConfig,{
+        ...witness,fetch(request,signal){
+          lateSignal=signal;
+          return new Promise(resolve=>{lateResolve=()=>resolve(signedProof(request));});
+        }
+      },30),/ROOT_RECOVERY_UNAVAILABLE/);
+      assert.equal(lateSignal.aborted,true);
+      lateResolve();
+      await new Promise(resolve=>setImmediate(resolve));
+      assert.equal(gateReceipts,beforeGate);
+      assert.equal(digestNow(),sealedDigest);
+
+      // Force a state change during witness await; second digest must detect it.
+      await assert.rejects(openVerifiedRootAdmission(sealedDb,gateConfig,{
+        ...witness,async fetch(request){
+          sealedDb.prepare("UPDATE root_meta SET acl_revision=1 WHERE singleton=1").run();
+          return signedProof(request);
+        }
+      }),/ROOT_RECOVERY_STATE_MISMATCH/);
+      sealedDb.prepare("UPDATE root_meta SET acl_revision=0 WHERE singleton=1").run();
+      assert.equal(digestNow(),sealedDigest);
+
+      let shadowFetches=0;
+      sealedDb.exec("CREATE TEMP TABLE root_meta(singleton INTEGER PRIMARY KEY)");
+      try{
+        await assert.rejects(openVerifiedRootAdmission(sealedDb,gateConfig,{
+          ...witness,async fetch(request){shadowFetches++;return signedProof(request);}
+        }),/ROOT_RECOVERY_INTEGRITY_FAILED/);
+        assert.equal(shadowFetches,0);
+      }finally{sealedDb.exec("DROP TABLE temp.root_meta");}
+      assert.equal(digestNow(),sealedDigest);
+      assert.equal(gateReceipts,beforeGate);
+      console.log("Day 127 evening: closed-file rollback, same-count permit/nonce edits, invalid proof, late witness, changed state and TEMP shadow rejection passed.");
       const opened=await openVerifiedRootAdmission(sealedDb,gateConfig,witness);
       assert.equal(gateReceipts,beforeGate);
       assert.deepEqual(opened.snapshot(rootScope),{pin:pin2,nonceCount:1,auditCount:1,aclRevision:0});

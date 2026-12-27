@@ -1629,3 +1629,7 @@ The existing Day 99 composite regression supplies the Day 107 fixture inputs onl
 ### Day 127 — sealed root recovery startup (synthetic NO_GO)
 
 [Startup design](docs/day127-morning-root-recovery-integrity.md) and [stale root regression](docs/day127-evening-stale-root-recovery-regression.md). Canonical seven-table digest, pinned witness challenge and sealed/no-pending proof, second digest, closed-file rollback, same-count edits, invalid proof, late witness and TEMP shadow regression. Run `npm run test:day117-crash` or `npm run test:runtime-integration`; verify CI by code SHA 458621f. Offline fixture only; no online seal coordination, enforced exclusive ownership, bypass migration or production authorization.
+
+### Day 128 — nonce retention and capacity (synthetic NO_GO)
+
+[Retention regression](docs/day128-evening-clock-rollback-capacity-regression.md). Opt-in v2 time floor, bounded pruning, persistent replay history, rollback/reopen and sealed startup checks, 10000 audit hard cap. Run `npm run test:day117-crash` or `npm run test:runtime-integration`; verify CI by code SHA fdbdc95. No v1 migration, online seal coordination, trusted clock, history archival or production authorization.

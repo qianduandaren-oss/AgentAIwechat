@@ -47,8 +47,8 @@ function expectedSchema(version:1|2){
  * Throws rather than returning a partial digest.
  */
 export function canonicalRootStateDigest(db:DatabaseSync,rootId:string,rootKeyId:string,version:1|2=1):string {
-  const stateSpecs=version===2?specs.map(s=>s.name==="root_meta"
-    ?{...s,columns:[...s.columns,"time_floor"],checks:[...s.checks.slice(0,3),v=>v===2,integer,integer]}
+  const stateSpecs:Spec[]=version===2?specs.map(s=>s.name==="root_meta"
+    ?{...s,columns:[...s.columns,"time_floor"],checks:[...s.checks.slice(0,3),(v:unknown)=>v===2,integer,integer]}
     :s.name==="root_admission_audit"
     ?{...s,columns:[...s.columns,"expires_at"],checks:[...s.checks,positive]}
     :s):specs;

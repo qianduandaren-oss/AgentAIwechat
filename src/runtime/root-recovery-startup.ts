@@ -1,7 +1,7 @@
 /** Day 127: sealed/offline startup experiment; NOT online checkpointing or a production fence. */
 import { DatabaseSync } from "node:sqlite";
 import { createHash, createPublicKey, randomBytes, verify } from "node:crypto";
-import { openSQLiteRootAdmission, provisionSQLiteRootAdmission } from "./root-ingress.js";
+import { openSQLiteRootAdmission, provisionSQLiteRootAdmission, NONCE_RETENTION_GRACE_MS } from "./root-ingress.js";
 
 const DOMAIN="agent.lookup.root.recovery-witness.v1";
 const STATE_DOMAIN="agent.lookup.root.state.v1";
@@ -33,11 +33,11 @@ const schema=(db:DatabaseSync)=>db.prepare(
 });
 // Derive the expected schema ONLY from trusted versioned code on a new scratch DB.
 // Never derive the expected schema or witness checkpoint from the candidate.
-function expectedSchema(){
+function expectedSchema(version:1|2){
   const scratch=new DatabaseSync(":memory:");
   try{
     provisionSQLiteRootAdmission(scratch,{rootId:"schema-fixture",rootKeyId:"schema-key",
-      clients:[],seeds:[],permits:[]});
+      clients:[],seeds:[],permits:[]},version);
     return schema(scratch);
   }finally{scratch.close();}
 }
@@ -46,10 +46,15 @@ function expectedSchema(){
  * Fixed table/column/PK order, one stable snapshot. Bounded fixture size.
  * Throws rather than returning a partial digest.
  */
-export function canonicalRootStateDigest(db:DatabaseSync,rootId:string,rootKeyId:string):string {
+export function canonicalRootStateDigest(db:DatabaseSync,rootId:string,rootKeyId:string,version:1|2=1):string {
+  const stateSpecs=version===2?specs.map(s=>s.name==="root_meta"
+    ?{...s,columns:[...s.columns,"time_floor"],checks:[...s.checks.slice(0,3),v=>v===2,integer,integer]}
+    :s.name==="root_admission_audit"
+    ?{...s,columns:[...s.columns,"expires_at"],checks:[...s.checks,positive]}
+    :s):specs;
   let begun=false;
   try{
-    if(!id(rootId)||!id(rootKeyId))throw Error("identity");
+    if(!id(rootId)||!id(rootKeyId)||(version!==1&&version!==2))throw Error("identity");
     db.exec("BEGIN IMMEDIATE"); begun=true;
     // The legacy handler uses unqualified table names; reject TEMP shadowing/attachments.
     const databases=db.prepare("PRAGMA database_list").all() as Record<string,unknown>[];
@@ -59,8 +64,8 @@ export function canonicalRootStateDigest(db:DatabaseSync,rootId:string,rootKeyId
     if(integrity.length!==1||Object.values(integrity[0])[0]!=="ok"||
        db.prepare("PRAGMA main.foreign_key_check").all().length!==0)throw Error("integrity");
     const actualSchema=schema(db);
-    if(JSON.stringify(actualSchema)!==JSON.stringify(expectedSchema()))throw Error("schema");
-    const tables=specs.map(s=>{
+    if(JSON.stringify(actualSchema)!==JSON.stringify(expectedSchema(version)))throw Error("schema");
+    const tables=stateSpecs.map(s=>{
       const rows=db.prepare("SELECT "+s.columns.join(",")+" FROM main."+s.name+
         " ORDER BY "+s.order+" LIMIT 10001").all().map(raw=>{
         const r=raw as Record<string,unknown>;
@@ -75,11 +80,19 @@ export function canonicalRootStateDigest(db:DatabaseSync,rootId:string,rootKeyId
     if(meta.length!==1||meta[0][1]!==rootId||meta[0][2]!==rootKeyId)throw Error("meta");
     const principals=new Set(keys.map(r=>JSON.stringify(r.slice(0,2))));
     if(scopes.some(r=>!principals.has(JSON.stringify(r.slice(0,2)))))throw Error("scope");
-    const consumed=new Set(nonces.map(r=>JSON.stringify(r.slice(0,2))));
-    if(audit.length!==nonces.length||audit.some(r=>!consumed.has(JSON.stringify([r[1],r[8]]))||
-       (r[6] as number)>(meta[0][4] as number)))throw Error("audit");
-    const digest=sha([STATE_DOMAIN,rootId,rootKeyId,sha(actualSchema),
-      specs.map((s,i)=>[s.name,s.columns,tables[i]])]);
+    const consumed=new Map(nonces.map(r=>[JSON.stringify(r.slice(0,2)),r[2]]));
+    if(audit.some(r=>(r[6] as number)>(meta[0][4] as number)))throw Error("audit");
+    if(version===1){
+      if(audit.length!==nonces.length||audit.some(r=>!consumed.has(JSON.stringify([r[1],r[8]]))))throw Error("audit");
+    }else{
+      const historical=new Map(audit.map(r=>[JSON.stringify([r[1],r[8]]),r[9]]));
+      for(const [key,expiry] of consumed)if(historical.get(key)!==expiry)throw Error("hot history");
+      const floor=meta[0][5] as number;
+      for(const [key,expiry] of historical)
+        if(!consumed.has(key)&&(expiry as number)>floor-NONCE_RETENTION_GRACE_MS)throw Error("premature prune");
+    }
+    const digest=sha([version===1?STATE_DOMAIN:"agent.lookup.root.state.v2",rootId,rootKeyId,sha(actualSchema),
+      stateSpecs.map((s,i)=>[s.name,s.columns,tables[i]])]);
     db.exec("COMMIT"); begun=false;
     return digest;
   }catch{
@@ -107,7 +120,7 @@ type Handler=ReturnType<typeof openSQLiteRootAdmission>;
  * this adapter does not implement the protocol that establishes that assertion.
  */
 export async function openVerifiedRootAdmission(db:DatabaseSync,config:RootConfig,
-  witness:Witness,timeoutMs=1000):Promise<Handler>{
+  witness:Witness,timeoutMs=1000,version:1|2=1):Promise<Handler>{
   const {rootId,rootKeyId,clock,signReceipt}=config;
   const {keyId,publicKeyPem,spkiSha256}=witness;
   const fetch=witness.fetch.bind(witness);
@@ -118,7 +131,7 @@ export async function openVerifiedRootAdmission(db:DatabaseSync,config:RootConfi
       throw Error("key");
   }catch{throw Error("ROOT_RECOVERY_EVIDENCE_INVALID");}
   if(!integer(timeoutMs)||timeoutMs<1||timeoutMs>30000)throw Error("ROOT_RECOVERY_UNAVAILABLE");
-  const local=canonicalRootStateDigest(db,rootId,rootKeyId);
+  const local=canonicalRootStateDigest(db,rootId,rootKeyId,version);
   const request:RecoveryChallenge=Object.freeze({rootId,rootKeyId,challenge:
     Array.from(randomBytes(32),b=>b.toString(16).padStart(2,"0")).join("")});
   const controller=new AbortController();
@@ -156,12 +169,16 @@ export async function openVerifiedRootAdmission(db:DatabaseSync,config:RootConfi
   }catch{throw Error("ROOT_RECOVERY_EVIDENCE_INVALID");}
   // A valid signature does not establish that an unsealed state is safe.
   if(status!=="SEALED"||!noPending)throw Error("ROOT_RECOVERY_UNCERTAIN");
-  if(digest!==local||canonicalRootStateDigest(db,rootId,rootKeyId)!==local)
+  if(digest!==local||canonicalRootStateDigest(db,rootId,rootKeyId,version)!==local)
     throw Error("ROOT_RECOVERY_STATE_MISMATCH");
   const now=clock();
   if(!integer(now)||now<issuedAt||now>=expiresAt)throw Error("ROOT_RECOVERY_EVIDENCE_INVALID");
   // generation is signed and validated, but freshness depends on the independent
   // witness answering the challenge with its current generation, not local counters.
   void generation;
-  return openSQLiteRootAdmission(db,{rootId,rootKeyId,clock,signReceipt});
+  if(version===2){
+    const row=db.prepare("SELECT time_floor FROM main.root_meta WHERE singleton=1").get() as {time_floor:number}|undefined;
+    if(!row||!integer(row.time_floor)||now<row.time_floor)throw Error("ROOT_RECOVERY_UNCERTAIN");
+  }
+  return openSQLiteRootAdmission(db,{rootId,rootKeyId,clock,signReceipt},version);
 }

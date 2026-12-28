@@ -46,7 +46,17 @@ function expectedSchema(version:1|2){
  * Fixed table/column/PK order, one stable snapshot. Bounded fixture size.
  * Throws rather than returning a partial digest.
  */
+type RootCommitments={stateDigest:string;auditCount:number;auditHead:string;prefixHead:string};
 export function canonicalRootStateDigest(db:DatabaseSync,rootId:string,rootKeyId:string,version:1|2=1):string {
+  return readRootCommitments(db,rootId,rootKeyId,version).stateDigest;
+}
+/** Day 129: both commitments from the exact same validated transaction.
+ * prefixCount is the independent anchor's prior auditCount.
+ */
+export function canonicalRootAuditCommitments(db:DatabaseSync,rootId:string,rootKeyId:string,prefixCount=0):RootCommitments {
+  return readRootCommitments(db,rootId,rootKeyId,2,prefixCount);
+}
+function readRootCommitments(db:DatabaseSync,rootId:string,rootKeyId:string,version:1|2,prefixCount?:number):RootCommitments {
   const stateSpecs:Spec[]=version===2?specs.map(s=>s.name==="root_meta"
     ?{...s,columns:[...s.columns,"time_floor"],checks:[...s.checks.slice(0,3),(v:unknown)=>v===2,integer,integer]}
     :s.name==="root_admission_audit"
@@ -93,8 +103,19 @@ export function canonicalRootStateDigest(db:DatabaseSync,rootId:string,rootKeyId
     }
     const digest=sha([version===1?STATE_DOMAIN:"agent.lookup.root.state.v2",rootId,rootKeyId,sha(actualSchema),
       stateSpecs.map((s,i)=>[s.name,s.columns,tables[i]])]);
+    let auditHead="",prefixHead="";
+    if(prefixCount!==undefined){
+      if(!integer(prefixCount)||prefixCount>audit.length)throw Error("audit prefix length");
+      auditHead=sha(["agent.root.audit.genesis.v1",rootId,rootKeyId,2]);
+      if(prefixCount===0)prefixHead=auditHead;
+      for(let i=0;i<audit.length;i++){
+        if(audit[i][0]!==i+1)throw Error("audit sequence");
+        auditHead=sha(["agent.root.audit.link.v1",auditHead,audit[i]]);
+        if(i+1===prefixCount)prefixHead=auditHead;
+      }
+    }
     db.exec("COMMIT"); begun=false;
-    return digest;
+    return {stateDigest:digest,auditCount:audit.length,auditHead,prefixHead};
   }catch{
     if(begun)try{db.exec("ROLLBACK");}catch{/* caller must quarantine connection */}
     throw Error("ROOT_RECOVERY_INTEGRITY_FAILED");

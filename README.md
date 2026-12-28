@@ -1633,3 +1633,7 @@ The existing Day 99 composite regression supplies the Day 107 fixture inputs onl
 ### Day 128 — nonce retention and capacity (synthetic NO_GO)
 
 [Retention regression](docs/day128-evening-clock-rollback-capacity-regression.md). Opt-in v2 time floor, bounded pruning, persistent replay history, rollback/reopen and sealed startup checks, 10000 audit hard cap. Run `npm run test:day117-crash` or `npm run test:runtime-integration`; verify CI by code SHA fdbdc95. No v1 migration, online seal coordination, trusted clock, history archival or production authorization.
+
+### Day 129 — independent audit anchor epoch lab (synthetic NO_GO)
+
+[Design](docs/day129-morning-independent-audit-anchor.md) and [unsealed crash regression](docs/day129-evening-unsealed-crash-regression.md). Same-snapshot audit prefix and full digest, durable OPEN/SEALED CAS, child SIGKILL boundaries, root-only rollback, dual-file rollback negative control, competing CAS and lost acknowledgements. Run `npm run test:day117-crash` or `npm run test:runtime-integration`. Verify CI by code SHA 7f7534e. No independent remote custody, fencing, crash reconciliation or production authorization.

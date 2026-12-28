@@ -1,6 +1,6 @@
 # Day 129 evening — Unsealed crash regression (NO_GO)
 
-Date: 2026-12-28. Opt-in single-writer two-file lab. Code commit: 7f7534e4185b9362e64dd34e95df284844c0fa77.
+Date: 2026-12-28. Opt-in single-writer two-file lab. Code commit: 8e75353ede2bcfa4cb262ca42484354cb371121d.
 
 Run `npm run test:day117-crash` or `npm run test:runtime-integration`. The existing crash matrix calls checkAuditAnchor(), which now runs checkUnsealedCrashRegression().
 
@@ -10,7 +10,7 @@ Run `npm run test:day117-crash` or `npm run test:runtime-integration`. The exist
 | Child SIGKILL after signed admission | OPEN; auditCount 1; changed digest |
 | Restore root alone to genesis while OPEN | ANCHOR_UNCERTAIN despite genesis digest |
 | Child SIGKILL after SEALED | SEALED; auditCount 1; matching digest |
-| Restore root alone after SEALED | ANCHOR_STATE_MISMATCH |
+| Restore root alone after SEALED | ROOT_RECOVERY_INTEGRITY_FAILED (missing anchored prefix) |
 | Restore both closed files | Original signed request accepted again: explicit negative control |
 | Second connection holds BEGIN IMMEDIATE | Busy/locked; unchanged record |
 | Second connection wins CAS | Stale CAS rejected |
@@ -19,4 +19,4 @@ Run `npm run test:day117-crash` or `npm run test:runtime-integration`. The exist
 
 Child killed at completed operation boundaries, not during SQLite COMMIT. Child uses generated receipt key; no external receipt verifier. Lost acknowledgements are injected exceptions after actual CAS, not network faults. Two connections are deterministically interleaved. No remote independent anchor, fencing, crash reconciliation, online proof, power-loss test or bypass migration. The two-file rollback counterexample demonstrates why separate files alone cannot establish independent custody. The raw handler and anchor methods remain trusted operator surfaces. No production authorization; overall INCOMPLETE / NO_GO.
 
-CI: [Runtime Tests](https://github.com/qianduandaren-oss/AgentAIwechat/actions/runs/52271694700), [Baseline Evidence](https://github.com/qianduandaren-oss/AgentAIwechat/actions/runs/52271694668). Inspect actual status for the code SHA; this document does not assert completion.
+Initial CI [Runtime Tests](https://github.com/qianduandaren-oss/AgentAIwechat/actions/runs/52271694700) failed at the post-seal root-only rollback assertion: the missing anchored prefix is rejected by canonical integrity validation before digest comparison. The assertion was corrected without weakening the fail-closed runtime. Inspect CI for the corrected code SHA.

@@ -1463,6 +1463,8 @@ export async function runCrashMatrix() {
     await checkMissingStorage(root);
     const {checkNonceRetention}=await import("./day128-nonce-retention-test.mjs");
     await checkNonceRetention();
+    const {checkAuditAnchor}=await import("./day129-audit-anchor-test.mjs");
+    checkAuditAnchor();
     for (const [point, expected] of [
       ["A", { audit: 0, evidence: 0 }],
       ["B", { audit: 1, evidence: 0 }],

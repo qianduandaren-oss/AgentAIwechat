@@ -55,10 +55,15 @@ export class SQLiteEpochAnchor {
   }
   private cas(expected:EpochAnchor,next:EpochAnchor):EpochAnchor {
     const checked=decode(encode(next));
-    const changed=this.db.prepare("UPDATE main.root_epoch_anchor SET record=? WHERE singleton=1 AND record=?")
-      .run(encode(checked),encode(expected)).changes;
-    if(Number(changed)!==1)throw Error("ANCHOR_CAS_CONFLICT");
-    return checked;
+    // Refuse nested caller transactions: OPEN must be committed before we return.
+    this.db.exec("BEGIN IMMEDIATE");
+    try{
+      const changed=this.db.prepare("UPDATE main.root_epoch_anchor SET record=? WHERE singleton=1 AND record=?")
+        .run(encode(checked),encode(expected)).changes;
+      if(Number(changed)!==1)throw Error("ANCHOR_CAS_CONFLICT");
+      this.db.exec("COMMIT");
+      return checked;
+    }catch(e){try{this.db.exec("ROLLBACK");}catch{}throw e;}
   }
   begin(expected:EpochAnchor):EpochAnchor {
     if(expected.phase!=="SEALED"||!safe(expected.epoch+1))throw Error("ANCHOR_UNCERTAIN");

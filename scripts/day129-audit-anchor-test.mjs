@@ -162,7 +162,9 @@ function checkUnsealedCrashRegression(){
     assert.equal(sealed.auditCount,1);
     assert.equal(sealed.stateDigest,current.stateDigest);
     close();assertClosedFiles();copyFileSync(rootFile+".old",rootFile);anchor=reopen();
-    assert.throws(()=>openAnchoredRootEpoch(db,cfg,anchor),/ANCHOR_STATE_MISMATCH/);
+    // Missing anchored audit prefix fails the canonical integrity check before digest comparison.
+    assert.equal(snapshot().auditCount,0);
+    assert.throws(()=>openAnchoredRootEpoch(db,cfg,anchor),/ROOT_RECOVERY_INTEGRITY_FAILED/);
     assert.deepEqual(anchor.read(),sealed);
     // Both-file rollback is intentionally accepted: trust-domain independence is unproven.
     restoreBoth();

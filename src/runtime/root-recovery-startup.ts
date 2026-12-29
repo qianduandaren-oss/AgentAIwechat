@@ -33,7 +33,7 @@ const schema=(db:DatabaseSync)=>db.prepare(
 });
 // Derive the expected schema ONLY from trusted versioned code on a new scratch DB.
 // Never derive the expected schema or witness checkpoint from the candidate.
-function expectedSchema(version:1|2){
+function expectedSchema(version:1|2|3){
   const scratch=new DatabaseSync(":memory:");
   try{
     provisionSQLiteRootAdmission(scratch,{rootId:"schema-fixture",rootKeyId:"schema-key",
@@ -46,8 +46,8 @@ function expectedSchema(version:1|2){
  * Fixed table/column/PK order, one stable snapshot. Bounded fixture size.
  * Throws rather than returning a partial digest.
  */
-type RootCommitments={stateDigest:string;auditCount:number;auditHead:string;prefixHead:string};
-export function canonicalRootStateDigest(db:DatabaseSync,rootId:string,rootKeyId:string,version:1|2=1):string {
+type RootCommitments={stateDigest:string;auditCount:number;auditHead:string;prefixHead:string;adminCount?:number;adminHead?:string;adminPrefixHead?:string};
+export function canonicalRootStateDigest(db:DatabaseSync,rootId:string,rootKeyId:string,version:1|2|3=1):string {
   return readRootCommitments(db,rootId,rootKeyId,version).stateDigest;
 }
 /** Day 129: both commitments from the exact same validated transaction.
@@ -56,15 +56,24 @@ export function canonicalRootStateDigest(db:DatabaseSync,rootId:string,rootKeyId
 export function canonicalRootAuditCommitments(db:DatabaseSync,rootId:string,rootKeyId:string,prefixCount=0):RootCommitments {
   return readRootCommitments(db,rootId,rootKeyId,2,prefixCount);
 }
-function readRootCommitments(db:DatabaseSync,rootId:string,rootKeyId:string,version:1|2,prefixCount?:number):RootCommitments {
-  const stateSpecs:Spec[]=version===2?specs.map(s=>s.name==="root_meta"
-    ?{...s,columns:[...s.columns,"time_floor"],checks:[...s.checks.slice(0,3),(v:unknown)=>v===2,integer,integer]}
+export function canonicalRootV3Commitments(db:DatabaseSync,rootId:string,rootKeyId:string,prefixCount=0,adminPrefixCount=0){
+  const c=readRootCommitments(db,rootId,rootKeyId,3,prefixCount,adminPrefixCount);
+  return {...c,adminCount:c.adminCount!,adminHead:c.adminHead!,adminPrefixHead:c.adminPrefixHead!};
+}
+function readRootCommitments(db:DatabaseSync,rootId:string,rootKeyId:string,version:1|2|3,prefixCount?:number,adminPrefixCount?:number):RootCommitments {
+  const stateSpecs:Spec[]=version>=2?specs.map(s=>s.name==="root_meta"
+    ?{...s,columns:[...s.columns,"time_floor"],checks:[...s.checks.slice(0,3),(v:unknown)=>v===version,integer,integer]}
     :s.name==="root_admission_audit"
     ?{...s,columns:[...s.columns,"expires_at"],checks:[...s.checks,positive]}
     :s):specs;
+  if(version===3)stateSpecs.push(
+    {name:"root_key_history",columns:["client_id","key_id","pem","status","scopes_json"],order:"client_id,key_id",checks:[id,id,pem,v=>["STAGED","ACTIVE","RETIRED","REVOKED"].includes(v as string),v=>typeof v==="string"&&v.length<=200000]},
+    {name:"root_revoked_permits",columns:["scope","revision","digest"],order:"scope,revision,digest",checks:[id,positive,hash]},
+    {name:"root_admin_audit",columns:["seq","operation_id","actor","approval","kind","detail"],order:"seq",checks:[positive,hash,id,id,v=>["STAGE","CUTOVER","REVOKE_KEY","REVOKE_PERMIT"].includes(v as string),v=>typeof v==="string"&&v.length<=200000]}
+  );
   let begun=false;
   try{
-    if(!id(rootId)||!id(rootKeyId)||(version!==1&&version!==2))throw Error("identity");
+    if(!id(rootId)||!id(rootKeyId)||(version!==1&&version!==2&&version!==3))throw Error("identity");
     db.exec("BEGIN IMMEDIATE"); begun=true;
     // The legacy handler uses unqualified table names; reject TEMP shadowing/attachments.
     const databases=db.prepare("PRAGMA database_list").all() as Record<string,unknown>[];
@@ -101,12 +110,42 @@ function readRootCommitments(db:DatabaseSync,rootId:string,rootKeyId:string,vers
       for(const [key,expiry] of historical)
         if(!consumed.has(key)&&(expiry as number)>floor-NONCE_RETENTION_GRACE_MS)throw Error("premature prune");
     }
-    const digest=sha([version===1?STATE_DOMAIN:"agent.lookup.root.state.v2",rootId,rootKeyId,sha(actualSchema),
+    let adminCount:number|undefined,adminHead:string|undefined,adminPrefixHead:string|undefined;
+    if(version===3){
+      const [history,revoked,admin]=tables.slice(7);
+      const activeKeys=history.filter(r=>r[3]==="ACTIVE").map(r=>r.slice(0,3));
+      if(JSON.stringify(activeKeys)!==JSON.stringify(keys))throw Error("key projection");
+      const expectedScopes:unknown[][]=[];
+      for(const r of history){
+        const list:unknown=JSON.parse(r[4] as string);
+        if(!Array.isArray(list)||!list.every(id)||new Set(list).size!==list.length||
+          JSON.stringify([...list].sort())!==r[4])throw Error("scope list");
+        if(r[3]==="ACTIVE")for(const s of list)expectedScopes.push([r[0],r[1],s]);
+      }
+      const ordered=(rows:unknown[][])=>rows.map(r=>JSON.stringify(r)).sort();
+      if(JSON.stringify(ordered(expectedScopes))!==JSON.stringify(ordered(scopes)))throw Error("scope projection");
+      const revokedSet=new Set(revoked.map(r=>JSON.stringify(r)));
+      if(tables[3].some(r=>revokedSet.has(JSON.stringify(r))))throw Error("permit projection");
+      const known=new Set(history.map(r=>JSON.stringify(r.slice(0,2))));
+      if(audit.some(r=>!known.has(JSON.stringify(r.slice(1,3)))))throw Error("historical key");
+      if(admin.length!==meta[0][4])throw Error("admin revision");
+      adminCount=admin.length;
+      const n=adminPrefixCount??0;
+      if(!integer(n)||n>admin.length)throw Error("admin prefix");
+      adminHead=sha(["agent.root.admin.genesis.v1",rootId,rootKeyId,3]);
+      if(n===0)adminPrefixHead=adminHead;
+      for(let i=0;i<admin.length;i++){
+        if(admin[i][0]!==i+1||JSON.stringify(JSON.parse(admin[i][5] as string))!==admin[i][5])throw Error("admin sequence");
+        adminHead=sha(["agent.root.admin.link.v1",adminHead,admin[i]]);
+        if(i+1===n)adminPrefixHead=adminHead;
+      }
+    }
+    const digest=sha([version===1?STATE_DOMAIN:"agent.lookup.root.state.v"+version,rootId,rootKeyId,sha(actualSchema),
       stateSpecs.map((s,i)=>[s.name,s.columns,tables[i]])]);
     let auditHead="",prefixHead="";
     if(prefixCount!==undefined){
       if(!integer(prefixCount)||prefixCount>audit.length)throw Error("audit prefix length");
-      auditHead=sha(["agent.root.audit.genesis.v1",rootId,rootKeyId,2]);
+      auditHead=sha(["agent.root.audit.genesis.v1",rootId,rootKeyId,version]);
       if(prefixCount===0)prefixHead=auditHead;
       for(let i=0;i<audit.length;i++){
         if(audit[i][0]!==i+1)throw Error("audit sequence");
@@ -115,7 +154,7 @@ function readRootCommitments(db:DatabaseSync,rootId:string,rootKeyId:string,vers
       }
     }
     db.exec("COMMIT"); begun=false;
-    return {stateDigest:digest,auditCount:audit.length,auditHead,prefixHead};
+    return {stateDigest:digest,auditCount:audit.length,auditHead,prefixHead,...(version===3?{adminCount,adminHead,adminPrefixHead}:{})};
   }catch{
     if(begun)try{db.exec("ROLLBACK");}catch{/* caller must quarantine connection */}
     throw Error("ROOT_RECOVERY_INTEGRITY_FAILED");

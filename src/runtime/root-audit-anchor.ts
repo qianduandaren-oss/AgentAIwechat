@@ -4,38 +4,38 @@
  */
 import { DatabaseSync } from "node:sqlite";
 import { randomBytes } from "node:crypto";
-import { canonicalRootAuditCommitments } from "./root-recovery-startup.js";
+import { canonicalRootAuditCommitments, canonicalRootV3Commitments } from "./root-recovery-startup.js";
 import { openSQLiteRootAdmission } from "./root-ingress.js";
 
-type Commitment=Readonly<{auditCount:number;auditHead:string;stateDigest:string}>;
+type Commitment=Readonly<{auditCount:number;auditHead:string;stateDigest:string;adminCount?:number;adminHead?:string}>;
 type Identity=Readonly<{rootId:string;rootKeyId:string}>;
 export type EpochAnchor=Readonly<Identity & Commitment & {
-  schemaVersion:2;epoch:number;phase:"SEALED"|"OPEN";operationId:string|null
+  schemaVersion:2|3;epoch:number;phase:"SEALED"|"OPEN";operationId:string|null
 }>;
 const safe=(v:unknown):v is number=>typeof v==="number"&&Number.isSafeInteger(v)&&v>=0;
 const hash=(v:unknown):v is string=>typeof v==="string"&&/^[a-f0-9]{64}$/.test(v);
 const id=(v:unknown):v is string=>typeof v==="string"&&/^[A-Za-z0-9._:-]{1,128}$/.test(v);
 const encode=(a:EpochAnchor)=>JSON.stringify([a.rootId,a.rootKeyId,a.schemaVersion,a.epoch,
-  a.phase,a.auditCount,a.auditHead,a.stateDigest,a.operationId]);
+  a.phase,a.auditCount,a.auditHead,a.stateDigest,a.operationId,...(a.schemaVersion===3?[a.adminCount,a.adminHead]:[])]);
 function decode(raw:string):EpochAnchor {
   const p:unknown=JSON.parse(raw);
-  if(!Array.isArray(p)||p.length!==9)throw Error("ANCHOR_INVALID");
-  const [rootId,rootKeyId,version,epoch,phase,auditCount,auditHead,stateDigest,operationId]=p;
-  if(!id(rootId)||!id(rootKeyId)||version!==2||!safe(epoch)||!safe(auditCount)||auditCount>10000||
-    !hash(auditHead)||!hash(stateDigest)||
+  if(!Array.isArray(p)||(p.length!==9&&p.length!==11))throw Error("ANCHOR_INVALID");
+  const [rootId,rootKeyId,version,epoch,phase,auditCount,auditHead,stateDigest,operationId,adminCount,adminHead]=p;
+  if(!id(rootId)||!id(rootKeyId)||(version!==2&&version!==3)||!safe(epoch)||!safe(auditCount)||auditCount>10000||
+    !hash(auditHead)||!hash(stateDigest)||(version===3&&(!safe(adminCount)||adminCount>10000||!hash(adminHead)))||
     !((phase==="SEALED"&&operationId===null)||(phase==="OPEN"&&hash(operationId))))
     throw Error("ANCHOR_INVALID");
-  const a:EpochAnchor=Object.freeze({rootId,rootKeyId,schemaVersion:2,epoch,phase,auditCount,auditHead,stateDigest,operationId});
+  const a:EpochAnchor=Object.freeze({rootId,rootKeyId,schemaVersion:version,epoch,phase,auditCount,auditHead,stateDigest,operationId,...(version===3?{adminCount,adminHead}:{})});
   if(encode(a)!==raw)throw Error("ANCHOR_INVALID");
   return a;
 }
 const equal=(a:EpochAnchor,b:EpochAnchor)=>encode(a)===encode(b);
-const matches=(a:Commitment,b:Commitment)=>a.auditCount===b.auditCount&&a.auditHead===b.auditHead&&a.stateDigest===b.stateDigest;
+const matches=(a:Commitment,b:Commitment)=>a.auditCount===b.auditCount&&a.auditHead===b.auditHead&&a.stateDigest===b.stateDigest&&a.adminCount===b.adminCount&&a.adminHead===b.adminHead;
 
 /** Explicit, one-time trusted provisioning. Never invoke on restore or an unknown candidate. */
-export function provisionEpochAnchor(db:DatabaseSync,identity:Identity,genesis:Commitment):void {
-  if(genesis.auditCount!==0)throw Error("ANCHOR_GENESIS_REQUIRED");
-  const a=decode(encode({...identity,...genesis,schemaVersion:2,epoch:0,phase:"SEALED",operationId:null}));
+export function provisionEpochAnchor(db:DatabaseSync,identity:Identity,genesis:Commitment,version:2|3=2):void {
+  if(genesis.auditCount!==0||(version===3&&genesis.adminCount!==0))throw Error("ANCHOR_GENESIS_REQUIRED");
+  const a=decode(encode({...identity,...genesis,schemaVersion:version,epoch:0,phase:"SEALED",operationId:null}));
   db.exec("PRAGMA synchronous=FULL; BEGIN IMMEDIATE");
   try {
     db.exec("CREATE TABLE root_epoch_anchor(singleton INTEGER PRIMARY KEY CHECK(singleton=1),record TEXT NOT NULL)");
@@ -71,11 +71,11 @@ export class SQLiteEpochAnchor {
     return this.cas(expected,{...expected,epoch:expected.epoch+1,phase:"OPEN",operationId});
   }
   // Only a live, exclusive trusted session may call this; no recovery-from-OPEN API.
-  seal(expected:EpochAnchor,current:Commitment & {prefixHead:string}):EpochAnchor {
+  seal(expected:EpochAnchor,current:Commitment & {prefixHead:string;adminPrefixHead?:string}):EpochAnchor {
     if(expected.phase!=="OPEN"||current.auditCount<expected.auditCount||
-      current.prefixHead!==expected.auditHead)throw Error("ANCHOR_PREFIX_MISMATCH");
+      current.prefixHead!==expected.auditHead||(expected.schemaVersion===3&&(current.adminCount===undefined||current.adminCount<expected.adminCount!||current.adminPrefixHead!==expected.adminHead)))throw Error("ANCHOR_PREFIX_MISMATCH");
     return this.cas(expected,{...expected,auditCount:current.auditCount,auditHead:current.auditHead,
-      stateDigest:current.stateDigest,phase:"SEALED",operationId:null});
+      stateDigest:current.stateDigest,...(expected.schemaVersion===3?{adminCount:current.adminCount,adminHead:current.adminHead}:{}),phase:"SEALED",operationId:null});
   }
 }
 
@@ -84,14 +84,14 @@ type RootConfig=Parameters<typeof openSQLiteRootAdmission>[1];
  * Direct legacy handler, raw DB access and untrusted callbacks must not escape the operator.
  * No automatic retry after uncertain writes. No asynchronous work is accepted here.
  */
-export function openAnchoredRootEpoch(db:DatabaseSync,config:RootConfig,anchor:SQLiteEpochAnchor){
+export function openAnchoredRootEpoch(db:DatabaseSync,config:RootConfig,anchor:SQLiteEpochAnchor,version:2|3=2){
   const prior=anchor.read();
   if(prior.phase!=="SEALED")throw Error("ANCHOR_UNCERTAIN");
-  if(prior.rootId!==config.rootId||prior.rootKeyId!==config.rootKeyId)throw Error("ANCHOR_IDENTITY");
-  const commitments=()=>canonicalRootAuditCommitments(db,config.rootId,config.rootKeyId,prior.auditCount);
+  if(prior.schemaVersion!==version||prior.rootId!==config.rootId||prior.rootKeyId!==config.rootKeyId)throw Error("ANCHOR_IDENTITY");
+  const commitments=()=>version===3?canonicalRootV3Commitments(db,config.rootId,config.rootKeyId,prior.auditCount,prior.adminCount!):canonicalRootAuditCommitments(db,config.rootId,config.rootKeyId,prior.auditCount);
   if(!matches(prior,commitments()))throw Error("ANCHOR_STATE_MISMATCH");
   const opened=anchor.begin(prior); // no local mutation before durable OPEN
-  const handler=openSQLiteRootAdmission(db,config,2);
+  const handler=openSQLiteRootAdmission(db,config,version);
   let active=true,busy=false;
   function run<T>(fn:()=>T):T {
     if(!active||busy)throw Error("ANCHOR_SESSION_CLOSED");
@@ -106,6 +106,12 @@ export function openAnchoredRootEpoch(db:DatabaseSync,config:RootConfig,anchor:S
     handle:(wire:Uint8Array,signal:AbortSignal)=>run(()=>handler.handle(wire,signal)),
     revoke:(clientId:string,keyId:string)=>run(()=>handler.revoke(clientId,keyId)),
     pruneExpiredNonces:(batch=100)=>run(()=>handler.pruneExpiredNonces(batch)),
+    lifecycle:handler.lifecycle?Object.freeze({
+      stage:(...args:Parameters<NonNullable<typeof handler.lifecycle>["stage"]>)=>run(()=>handler.lifecycle!.stage(...args)),
+      cutover:(...args:Parameters<NonNullable<typeof handler.lifecycle>["cutover"]>)=>run(()=>handler.lifecycle!.cutover(...args)),
+      revokeKey:(...args:Parameters<NonNullable<typeof handler.lifecycle>["revokeKey"]>)=>run(()=>handler.lifecycle!.revokeKey(...args)),
+      revokePermit:(...args:Parameters<NonNullable<typeof handler.lifecycle>["revokePermit"]>)=>run(()=>handler.lifecycle!.revokePermit(...args))
+    }):undefined,
     seal:()=>run(()=>{
       active=false; // close the write surface before inspecting and sealing
       return anchor.seal(opened,commitments());

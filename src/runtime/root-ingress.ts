@@ -3,6 +3,7 @@ import { DatabaseSync } from "node:sqlite";
 import { createPublicKey, verify } from "node:crypto";
 import { ROOT_DOMAIN, rootSigningFields, type RootRequest, type RootDecision,
   type SignedRootConfig } from "./external-root-lookup-authority.js";
+import { installLifecycleSchema, seedLifecycle, lifecycleMethods } from "./root-key-lifecycle.js";
 import type { RecoveryWriterTrustWatermark as Pin } from "./recovery-writer-trust-watermark-contract.js";
 
 export const INGRESS_DOMAIN = "agent.lookup.root.ingress.v1";
@@ -148,7 +149,7 @@ function rootTx<T>(db:DatabaseSync,fn:()=>T):T {
   }
 }
 const count=(db:DatabaseSync,sql:string)=>(db.prepare(sql).get() as {n:number}).n;
-function readMeta(db:DatabaseSync,rootId:string,rootKeyId:string,version:1|2=1):number {
+function readMeta(db:DatabaseSync,rootId:string,rootKeyId:string,version:1|2|3=1):number {
   const row=db.prepare("SELECT root_id,root_key_id,schema_version,acl_revision FROM root_meta WHERE singleton=1").get() as
     {root_id:string;root_key_id:string;schema_version:number;acl_revision:number}|undefined;
   if(!row||row.root_id!==rootId||row.root_key_id!==rootKeyId||row.schema_version!==version||!integer(row.acl_revision))
@@ -161,8 +162,8 @@ function readPin(db:DatabaseSync,scope:string):Pin|undefined {
   return row?pinCopy(row):undefined;
 }
 /** Explicit trusted setup; never called by open/handle. Existing schema is not replaced. */
-export function provisionSQLiteRootAdmission(db:DatabaseSync,seed:RootSeed,version:1|2=1):void {
-  if(version!==1&&version!==2)throw Error("INGRESS_DB_IDENTITY");
+export function provisionSQLiteRootAdmission(db:DatabaseSync,seed:RootSeed,version:1|2|3=1):void {
+  if(version!==1&&version!==2&&version!==3)throw Error("INGRESS_DB_IDENTITY");
   if(!id(seed.rootId)||!id(seed.rootKeyId)) throw Error("INGRESS_CONFIG_INVALID");
   db.exec("PRAGMA busy_timeout=100; PRAGMA synchronous=FULL");
   rootTx(db,()=>{
@@ -177,10 +178,11 @@ export function provisionSQLiteRootAdmission(db:DatabaseSync,seed:RootSeed,versi
     `);
     db.prepare("INSERT INTO root_meta VALUES(1,?,?,?,0)").run(seed.rootId,seed.rootKeyId,version);
     // v2 is explicitly provisioned on a new database, never auto-migrated.
-    if(version===2)db.exec(`
+    if(version>=2)db.exec(`
       ALTER TABLE root_meta ADD COLUMN time_floor INTEGER NOT NULL DEFAULT 0;
       ALTER TABLE root_admission_audit ADD COLUMN expires_at INTEGER NOT NULL DEFAULT 0;
     `);
+    if(version===3)installLifecycleSchema(db);
     for(const c of seed.clients) {
       if(!id(c.clientId)||!id(c.clientKeyId)||!c.scopes.every(id)||
         !c.publicKeyPem.startsWith("-----BEGIN PUBLIC KEY-----")||
@@ -196,6 +198,7 @@ export function provisionSQLiteRootAdmission(db:DatabaseSync,seed:RootSeed,versi
       if(!validPin(p))throw Error("INGRESS_CONFIG_INVALID");
       db.prepare("INSERT OR IGNORE INTO root_permits VALUES(?,?,?)").run(p.deploymentId,p.revision,p.policySha256);
     }
+    if(version===3)seedLifecycle(db);
   });
 }
 /** Connection ownership/file identity are trusted caller responsibilities.
@@ -210,15 +213,18 @@ function checkTimeFloor(db:DatabaseSync,now:number):void {
   if(!integer(now)||!integer(now+30_000))throw Error("INGRESS_CLOCK_INVALID");
   if(now<readTimeFloor(db))throw Error("INGRESS_CLOCK_ROLLBACK");
 }
-export function openSQLiteRootAdmission(db:DatabaseSync,config:DurableRootConfig,version:1|2=1) {
-  if(version!==1&&version!==2)throw Error("INGRESS_DB_IDENTITY");
+export function openSQLiteRootAdmission(db:DatabaseSync,config:DurableRootConfig,version:1|2|3=1) {
+  if(version!==1&&version!==2&&version!==3)throw Error("INGRESS_DB_IDENTITY");
   const {rootId,rootKeyId,clock,signReceipt}=config;
   if(!id(rootId)||!id(rootKeyId))throw Error("INGRESS_CONFIG_INVALID");
   readMeta(db,rootId,rootKeyId,version);
-  if(version===2)readTimeFloor(db);
+  if(version>=2)readTimeFloor(db);
   db.exec("PRAGMA busy_timeout=100; PRAGMA synchronous=FULL");
+  const lifecycle=version===3?lifecycleMethods(db,config,fn=>rootTx(db,fn)):undefined;
   return {
+    lifecycle,
     revoke(clientId:string,clientKeyId:string) {
+      if(version===3)throw Error("INGRESS_USE_LIFECYCLE");
       rootTx(db,()=>{
         const revision=readMeta(db,rootId,rootKeyId,version);
         if(!integer(revision+1))throw Error("INGRESS_ACL_OVERFLOW");
@@ -237,7 +243,7 @@ export function openSQLiteRootAdmission(db:DatabaseSync,config:DurableRootConfig
     },
     // Trusted maintenance only; never expose this method on the public transport.
     pruneExpiredNonces(batch=100) {
-      if(version!==2||!integer(batch)||batch<1||batch>1000)throw Error("INGRESS_RETENTION_CONFIG");
+      if(version<2||!integer(batch)||batch<1||batch>1000)throw Error("INGRESS_RETENTION_CONFIG");
       return rootTx(db,()=>{
         readMeta(db,rootId,rootKeyId,version);
         const now=clock();
@@ -260,23 +266,23 @@ export function openSQLiteRootAdmission(db:DatabaseSync,config:DurableRootConfig
       const result=rootTx(db,()=>{
         const aclRevision=readMeta(db,rootId,rootKeyId,version);
         const now=clock();
-        if(version===2)checkTimeFloor(db,now);
+        if(version>=2)checkTimeFloor(db,now);
         if(!integer(now)||!integer(now+30_000)||now<issuedAt||now>=expiresAt)throw Error("INGRESS_EXPIRED");
         const key=db.prepare("SELECT pem FROM root_client_keys WHERE client_id=? AND key_id=?").get(clientId,clientKeyId) as {pem:string}|undefined;
         if(!key||!verify(null,encode(fields),key.pem,decodeSignature(signature)))throw Error("INGRESS_UNAUTHENTICATED");
         if(!db.prepare("SELECT 1 FROM root_client_scopes WHERE client_id=? AND key_id=? AND scope=?").get(clientId,clientKeyId,scope))throw Error("INGRESS_FORBIDDEN");
         if(!db.prepare("SELECT 1 FROM root_permits WHERE scope=? AND revision=? AND digest=?").get(scope,revision,digest))throw Error("INGRESS_EVIDENCE_DENIED");
         if(db.prepare("SELECT 1 FROM root_nonces WHERE client_id=? AND nonce=?").get(clientId,nonce))throw Error("INGRESS_REPLAY");
-        if(version===2&&db.prepare("SELECT 1 FROM root_admission_audit WHERE client_id=? AND nonce=?").get(clientId,nonce))throw Error("INGRESS_REPLAY");
+        if(version>=2&&db.prepare("SELECT 1 FROM root_admission_audit WHERE client_id=? AND nonce=?").get(clientId,nonce))throw Error("INGRESS_REPLAY");
         if(count(db,"SELECT COUNT(*) AS n FROM root_nonces")>=10_000||
-          (version===2&&count(db,"SELECT COUNT(*) AS n FROM root_admission_audit")>=10_000))throw Error("INGRESS_CAPACITY");
+          (version>=2&&count(db,"SELECT COUNT(*) AS n FROM root_admission_audit")>=10_000))throw Error("INGRESS_CAPACITY");
         signal.throwIfAborted();
         const current=readPin(db,scope);
         const decision:RootDecision=!current?"MISSING":revision<current.revision?"ROLLBACK":
           revision===current.revision?(digest===current.policySha256?"MATCH":"CONFLICT"):"ADVANCED";
         db.prepare("INSERT INTO root_nonces VALUES(?,?,?)").run(clientId,nonce,expiresAt);
         if(decision==="ADVANCED")db.prepare("UPDATE root_watermarks SET revision=?,digest=? WHERE deployment_id=?").run(revision,digest,scope);
-        if(version===2){
+        if(version>=2){
           db.prepare("INSERT INTO root_admission_audit(client_id,key_id,scope,revision,digest,acl_revision,decision,nonce,expires_at) VALUES(?,?,?,?,?,?,?,?,?)")
             .run(clientId,clientKeyId,scope,revision,digest,aclRevision,decision,nonce,expiresAt);
           db.prepare("UPDATE root_meta SET time_floor=? WHERE singleton=1").run(now);

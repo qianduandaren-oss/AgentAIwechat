@@ -40,7 +40,7 @@ export function lifecycleMethods(db:DatabaseSync,identity:Identity,tx:Tx){
       if(!meta||meta.root_id!==identity.rootId||meta.root_key_id!==identity.rootKeyId||meta.schema_version!==3)throw Error("ADMIN_IDENTITY");
       if(meta.acl_revision!==a.expectedRevision)throw Error("ADMIN_STALE_REVISION");
       if(db.prepare("SELECT 1 FROM root_admin_audit WHERE operation_id=?").get(a.operationId))throw Error("ADMIN_REPLAY");
-      const n=Number(db.prepare("SELECT COUNT(*) AS n FROM root_admin_audit").get()?.n);
+      const n=Number((db.prepare("SELECT COUNT(*) AS n FROM root_admin_audit").get() as {n:number}|undefined)?.n);
       if(n>=10000||n!==meta.acl_revision)throw Error("ADMIN_CAPACITY_OR_HISTORY");
       apply();
       const next=a.expectedRevision+1;
@@ -61,7 +61,7 @@ export function lifecycleMethods(db:DatabaseSync,identity:Identity,tx:Tx){
       const scopes=JSON.stringify([...key.scopes].sort());
       return admin(a,"STAGE",[key.clientId,key.keyId,key.pem,scopes],()=>{
         if(status(key.clientId,key.keyId))throw Error("ADMIN_KEY_ID_USED");
-        if(Number(db.prepare("SELECT COUNT(*) AS n FROM root_key_history").get()?.n)>=10000)throw Error("ADMIN_CAPACITY");
+        if(Number((db.prepare("SELECT COUNT(*) AS n FROM root_key_history").get() as {n:number}|undefined)?.n)>=10000)throw Error("ADMIN_CAPACITY");
         db.prepare("INSERT INTO root_key_history VALUES(?,?,?,'STAGED',?)").run(key.clientId,key.keyId,key.pem,scopes);
       });
     },
@@ -72,8 +72,8 @@ export function lifecycleMethods(db:DatabaseSync,identity:Identity,tx:Tx){
         if(old?.status!=="ACTIVE"||next?.status!=="STAGED")throw Error("ADMIN_KEY_STATE");
         // No implicit scope inheritance. The approved staged list is the new list.
         const scopes=JSON.parse(next.scopes_json) as string[];
-        if(Number(db.prepare("SELECT COUNT(*) AS n FROM root_client_scopes").get()?.n)
-          -Number(db.prepare("SELECT COUNT(*) AS n FROM root_client_scopes WHERE client_id=? AND key_id=?").get(client,oldKey)?.n)
+        if(Number((db.prepare("SELECT COUNT(*) AS n FROM root_client_scopes").get() as {n:number}|undefined)?.n)
+          -Number((db.prepare("SELECT COUNT(*) AS n FROM root_client_scopes WHERE client_id=? AND key_id=?").get(client,oldKey) as {n:number}|undefined)?.n)
           +scopes.length>10000)throw Error("ADMIN_CAPACITY");
         dropActive(client,oldKey);
         db.prepare("UPDATE root_key_history SET status='RETIRED' WHERE client_id=? AND key_id=?").run(client,oldKey);
@@ -94,7 +94,7 @@ export function lifecycleMethods(db:DatabaseSync,identity:Identity,tx:Tx){
     revokePermit(scope:string,revision:number,digest:string,a:Approval){
       if(!id(scope)||!safe(revision)||revision===0||!hash(digest))throw Error("ADMIN_INVALID");
       return admin(a,"REVOKE_PERMIT",[scope,revision,digest],()=>{
-        if(Number(db.prepare("SELECT COUNT(*) AS n FROM root_revoked_permits").get()?.n)>=10000)throw Error("ADMIN_CAPACITY");
+        if(Number((db.prepare("SELECT COUNT(*) AS n FROM root_revoked_permits").get() as {n:number}|undefined)?.n)>=10000)throw Error("ADMIN_CAPACITY");
         if(Number(db.prepare("DELETE FROM root_permits WHERE scope=? AND revision=? AND digest=?").run(scope,revision,digest).changes)!==1)throw Error("ADMIN_PERMIT_STATE");
         db.prepare("INSERT INTO root_revoked_permits VALUES(?,?,?)").run(scope,revision,digest);
       });

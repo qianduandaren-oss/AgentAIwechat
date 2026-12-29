@@ -35,6 +35,8 @@ export function checkKeyLifecycle(){
     const staged=first.seal();
     assert.equal(staged.auditCount,1);
     assert.equal(staged.adminCount,1);
+    const probe=openSQLiteRootAdmission(db,cfg,3);
+    assert.throws(()=>probe.handle(wire("next",next,"c".repeat(64)),signal),/INGRESS_UNAUTHENTICATED/);
     const second=openAnchoredRootEpoch(db,cfg,anchor,3);
     assert.equal(second.lifecycle.cutover("client","old","next",approval(1)),2);
     const cut=second.seal();
@@ -42,7 +44,6 @@ export function checkKeyLifecycle(){
     assert.notEqual(cut.adminHead,staged.adminHead);
     assert.notEqual(cut.stateDigest,staged.stateDigest);
     // Direct handler is only a trusted fixture probe; each real session fails closed.
-    const probe=openSQLiteRootAdmission(db,cfg,3);
     assert.throws(()=>probe.handle(wire("old",old,"c".repeat(64)),signal),/INGRESS_UNAUTHENTICATED/);
     assert.throws(()=>probe.handle(wire("next",next,n),signal),/INGRESS_REPLAY/);
     const third=openAnchoredRootEpoch(db,cfg,anchor,3);

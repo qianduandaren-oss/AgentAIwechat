@@ -1637,3 +1637,7 @@ The existing Day 99 composite regression supplies the Day 107 fixture inputs onl
 ### Day 129 — independent audit anchor epoch lab (synthetic NO_GO)
 
 [Design](docs/day129-morning-independent-audit-anchor.md) and [unsealed crash regression](docs/day129-evening-unsealed-crash-regression.md). Same-snapshot audit prefix and full digest, durable OPEN/SEALED CAS, child SIGKILL boundaries, root-only rollback, dual-file rollback negative control, competing CAS and lost acknowledgements. Run `npm run test:day117-crash` or `npm run test:runtime-integration`. Verify CI by code SHA 8e75353. No independent remote custody, fencing, crash reconciliation or production authorization.
+
+### Day 130 — transactional client key and permit lifecycle (synthetic NO_GO)
+
+[Design](docs/day130-morning-key-rotation-permit-lifecycle.md) and [rotation regression](docs/day130-evening-rotation-revocation-regression.md). Opt-in v3, explicit approved scopes, retained historical key IDs and nonce history, atomic cutover and permit revocation, dual audit prefixes. Persistent fault/reopen tests in the existing Day 117 matrix; verify CI by code SHA 3a3df66. No root key migration, production IAM or independent anchor custody.

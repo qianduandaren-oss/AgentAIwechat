@@ -23,7 +23,7 @@ export function installLifecycleSchema(db:DatabaseSync){
 export function seedLifecycle(db:DatabaseSync){
   const keys=db.prepare("SELECT client_id,key_id,pem FROM root_client_keys ORDER BY client_id,key_id").all() as {client_id:string;key_id:string;pem:string}[];
   for(const k of keys){
-    const scopes=db.prepare("SELECT scope FROM root_client_scopes WHERE client_id=? AND key_id=? ORDER BY scope").all(k.client_id,k.key_id).map(r=>r.scope);
+    const scopes=db.prepare("SELECT scope FROM root_client_scopes WHERE client_id=? AND key_id=? ORDER BY scope").all(k.client_id,k.key_id).map(r=>(r as {scope:string}).scope);
     db.prepare("INSERT INTO root_key_history VALUES(?,?,?,'ACTIVE',?)").run(k.client_id,k.key_id,k.pem,JSON.stringify(scopes));
   }
 }

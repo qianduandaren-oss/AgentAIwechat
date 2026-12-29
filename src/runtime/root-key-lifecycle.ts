@@ -60,7 +60,7 @@ export function lifecycleMethods(db:DatabaseSync,identity:Identity,tx:Tx){
       const canonicalPem="-----BEGIN PUBLIC KEY-----\n"+(lines??[]).join("\n")+"\n-----END PUBLIC KEY-----\n";
       if(pub.asymmetricKeyType!=="ed25519"||canonicalPem!==key.pem||
         btoa(atob(proofBase64))!==proofBase64||
-        !verify(null,bytes(stageKeyFields(identity,key,a)),pub,Uint8Array.from(atob(proofBase64),c=>c.charCodeAt(0))))throw Error("ADMIN_POP_INVALID");
+        !verify(null,bytes(stageKeyFields(identity,key,a)),key.pem,Uint8Array.from(atob(proofBase64),c=>c.charCodeAt(0))))throw Error("ADMIN_POP_INVALID");
       const scopes=JSON.stringify([...key.scopes].sort());
       return admin(a,"STAGE",[key.clientId,key.keyId,key.pem,scopes],()=>{
         if(status(key.clientId,key.keyId))throw Error("ADMIN_KEY_ID_USED");

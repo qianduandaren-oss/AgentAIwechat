@@ -55,7 +55,10 @@ export function lifecycleMethods(db:DatabaseSync,identity:Identity,tx:Tx){
         !Array.isArray(key.scopes)||key.scopes.length>100||!key.scopes.every(id)||new Set(key.scopes).size!==key.scopes.length||
         typeof proofBase64!=="string"||!/^[A-Za-z0-9+/]{86}==$/.test(proofBase64))throw Error("ADMIN_INVALID");
       const pub=createPublicKey(key.pem);
-      if(pub.asymmetricKeyType!=="ed25519"||pub.export({type:"spki",format:"pem"}).toString()!==key.pem||
+      const der=pub.export({type:"spki",format:"der"});
+      const lines=Buffer.from(der).toString("base64").match(/.{1,64}/g);
+      const canonicalPem="-----BEGIN PUBLIC KEY-----\n"+(lines??[]).join("\n")+"\n-----END PUBLIC KEY-----\n";
+      if(pub.asymmetricKeyType!=="ed25519"||canonicalPem!==key.pem||
         Buffer.from(proofBase64,"base64").toString("base64")!==proofBase64||
         !verify(null,bytes(stageKeyFields(identity,key,a)),pub,Buffer.from(proofBase64,"base64")))throw Error("ADMIN_POP_INVALID");
       const scopes=JSON.stringify([...key.scopes].sort());

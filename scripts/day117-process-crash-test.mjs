@@ -1465,6 +1465,8 @@ export async function runCrashMatrix() {
     await checkNonceRetention();
     const {checkKeyLifecycle}=await import("./day130-key-lifecycle-test.mjs");
     checkKeyLifecycle();
+    const {checkSignedAdmin}=await import("./day131-signed-admin-test.mjs");
+    checkSignedAdmin();
     const {checkAuditAnchor}=await import("./day129-audit-anchor-test.mjs");
     checkAuditAnchor();
     for (const [point, expected] of [

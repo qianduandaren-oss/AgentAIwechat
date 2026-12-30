@@ -27,7 +27,8 @@ export function seedLifecycle(db:DatabaseSync){
     db.prepare("INSERT INTO root_key_history VALUES(?,?,?,'ACTIVE',?)").run(k.client_id,k.key_id,k.pem,JSON.stringify(scopes));
   }
 }
-export function lifecycleMethods(db:DatabaseSync,identity:Identity,tx:Tx){
+export function lifecycleMethods(db:DatabaseSync,identity:Identity,tx:Tx,
+  authorize?:(approval:Approval,kind:string,detail:unknown)=>unknown){
   const status=(client:string,key:string)=>db.prepare("SELECT status,pem,scopes_json FROM root_key_history WHERE client_id=? AND key_id=?").get(client,key) as {status:string;pem:string;scopes_json:string}|undefined;
   const dropActive=(client:string,key:string)=>{
     db.prepare("DELETE FROM root_client_scopes WHERE client_id=? AND key_id=?").run(client,key);
@@ -42,9 +43,10 @@ export function lifecycleMethods(db:DatabaseSync,identity:Identity,tx:Tx){
       if(db.prepare("SELECT 1 FROM root_admin_audit WHERE operation_id=?").get(a.operationId))throw Error("ADMIN_REPLAY");
       const n=Number((db.prepare("SELECT COUNT(*) AS n FROM root_admin_audit").get() as {n:number}|undefined)?.n);
       if(n>=10000||n!==meta.acl_revision)throw Error("ADMIN_CAPACITY_OR_HISTORY");
+      const evidence=authorize?authorize(a,kind,detail):detail;
       apply();
       const next=a.expectedRevision+1;
-      db.prepare("INSERT INTO root_admin_audit VALUES(?,?,?,?,?,?)").run(next,a.operationId,a.actor,a.approval,kind,JSON.stringify(detail));
+      db.prepare("INSERT INTO root_admin_audit VALUES(?,?,?,?,?,?)").run(next,a.operationId,a.actor,a.approval,kind,JSON.stringify(evidence));
       db.prepare("UPDATE root_meta SET acl_revision=? WHERE singleton=1").run(next);
       return next;
     });

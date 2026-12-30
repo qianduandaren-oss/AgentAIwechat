@@ -1641,3 +1641,6 @@ The existing Day 99 composite regression supplies the Day 107 fixture inputs onl
 ### Day 130 — transactional client key and permit lifecycle (synthetic NO_GO)
 
 [Design](docs/day130-morning-key-rotation-permit-lifecycle.md) and [rotation regression](docs/day130-evening-rotation-revocation-regression.md). Opt-in v3, explicit approved scopes, retained historical key IDs and nonce history, atomic cutover and permit revocation, dual audit prefixes. Persistent fault/reopen tests in the existing Day 117 matrix; verify CI by code SHA 3a3df66. No root key migration, production IAM or independent anchor custody.
+
+### Day 131 — signed admin commands and persistent authorization regression (synthetic NO_GO)
+[Design](docs/day131-morning-authenticated-admin-commands.md) and [regression](docs/day131-evening-admin-authorization-regression.md). Opt-in v3 command gate, trusted issuer/kind/target, epoch + operation ID, ACL revision, time floor, atomic evidence and persistent replay/rollback tests in the existing Day 117 matrix. Check CI at code SHA e56f03b. No production IAM, policy-content pin, independent anchor custody or historical signature replay.

@@ -137,7 +137,7 @@ export function createRootAdmissionLab(config:{
  * service or protection against restoration of the entire root database. */
 type DurableRootConfig={rootId:string;rootKeyId:string;clock:()=>number;signReceipt:Signer};
 type RootSeed={rootId:string;rootKeyId:string;clients:readonly Client[];seeds:readonly Pin[];permits:readonly Pin[]};
-function rootTx<T>(db:DatabaseSync,fn:()=>T):T {
+export function rootTx<T>(db:DatabaseSync,fn:()=>T):T {
   db.exec("BEGIN IMMEDIATE");
   try {
     const value=fn();

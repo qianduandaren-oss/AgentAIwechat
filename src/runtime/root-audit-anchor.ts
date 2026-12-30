@@ -6,6 +6,7 @@ import { DatabaseSync } from "node:sqlite";
 import { randomBytes } from "node:crypto";
 import { canonicalRootAuditCommitments, canonicalRootV3Commitments } from "./root-recovery-startup.js";
 import { openSQLiteRootAdmission } from "./root-ingress.js";
+import {createAdminCommandGate,type AdminPolicy,type AdminContext} from "./root-admin-command.js";
 
 type Commitment=Readonly<{auditCount:number;auditHead:string;stateDigest:string;adminCount?:number;adminHead?:string}>;
 type Identity=Readonly<{rootId:string;rootKeyId:string}>;
@@ -84,13 +85,15 @@ type RootConfig=Parameters<typeof openSQLiteRootAdmission>[1];
  * Direct legacy handler, raw DB access and untrusted callbacks must not escape the operator.
  * No automatic retry after uncertain writes. No asynchronous work is accepted here.
  */
-export function openAnchoredRootEpoch(db:DatabaseSync,config:RootConfig,anchor:SQLiteEpochAnchor,version:2|3=2){
+function openEpoch(db:DatabaseSync,config:RootConfig,anchor:SQLiteEpochAnchor,version:2|3,policy?:AdminPolicy){
   const prior=anchor.read();
   if(prior.phase!=="SEALED")throw Error("ANCHOR_UNCERTAIN");
   if(prior.schemaVersion!==version||prior.rootId!==config.rootId||prior.rootKeyId!==config.rootKeyId)throw Error("ANCHOR_IDENTITY");
   const commitments=()=>version===3?canonicalRootV3Commitments(db,config.rootId,config.rootKeyId,prior.auditCount,prior.adminCount!):canonicalRootAuditCommitments(db,config.rootId,config.rootKeyId,prior.auditCount);
   if(!matches(prior,commitments()))throw Error("ANCHOR_STATE_MISMATCH");
+  const gate=policy?createAdminCommandGate(db,config,policy):undefined;
   const opened=anchor.begin(prior); // no local mutation before durable OPEN
+  const context:AdminContext=Object.freeze({rootId:config.rootId,rootKeyId:config.rootKeyId,schemaVersion:3,epoch:opened.epoch,operationId:opened.operationId!});
   const handler=openSQLiteRootAdmission(db,config,version);
   let active=true,busy=false;
   function run<T>(fn:()=>T):T {
@@ -102,7 +105,7 @@ export function openAnchoredRootEpoch(db:DatabaseSync,config:RootConfig,anchor:S
     }catch(e){active=false;throw e;}
     finally{busy=false;}
   }
-  return Object.freeze({
+  const legacy=Object.freeze({
     handle:(wire:Uint8Array,signal:AbortSignal)=>run(()=>handler.handle(wire,signal)),
     revoke:(clientId:string,keyId:string)=>run(()=>handler.revoke(clientId,keyId)),
     pruneExpiredNonces:(batch=100)=>run(()=>handler.pruneExpiredNonces(batch)),
@@ -117,4 +120,15 @@ export function openAnchoredRootEpoch(db:DatabaseSync,config:RootConfig,anchor:S
       return anchor.seal(opened,commitments());
     })
   });
+  const signed=Object.freeze({context,handle:legacy.handle,pruneExpiredNonces:legacy.pruneExpiredNonces,
+    executeAdmin:(wire:string)=>run(()=>{if(!gate)throw Error("ADMIN_POLICY_REQUIRED");return gate(context,wire);}),seal:legacy.seal});
+  return {legacy,signed};
+}
+export function openAnchoredRootEpoch(db:DatabaseSync,config:RootConfig,anchor:SQLiteEpochAnchor,version:2|3=2){
+  return openEpoch(db,config,anchor,version).legacy;
+}
+/** Opt-in v3 facade; expose neither raw lifecycle nor legacy revoke to the caller. */
+export function openSignedAdminRootEpoch(db:DatabaseSync,config:RootConfig,anchor:SQLiteEpochAnchor,policy:AdminPolicy){
+  if(!policy)throw Error("ADMIN_POLICY_REQUIRED");
+  return openEpoch(db,config,anchor,3,policy).signed;
 }

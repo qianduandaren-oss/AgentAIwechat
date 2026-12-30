@@ -1,0 +1,85 @@
+/** Day 131: opt-in signed command gate for the existing v3 single-writer lab.
+ * The issuer registry is supplied by the trusted operator, never by an Agent.
+ */
+import type {DatabaseSync} from "node:sqlite";
+import {createPublicKey,verify} from "node:crypto";
+import {lifecycleMethods,type Approval} from "./root-key-lifecycle.js";
+import {rootTx} from "./root-ingress.js";
+export const ADMIN_COMMAND_DOMAIN="agent.root.admin-command.v1";
+const MAX_WINDOW=60000;
+const id=(v:unknown):v is string=>typeof v==="string"&&/^[A-Za-z0-9._:-]{1,128}$/.test(v);
+const hash=(v:unknown):v is string=>typeof v==="string"&&/^[a-f0-9]{64}$/.test(v);
+const safe=(v:unknown):v is number=>typeof v==="number"&&Number.isSafeInteger(v)&&v>=0;
+const sig=(v:unknown):v is string=>typeof v==="string"&&/^[A-Za-z0-9+/]{86}==$/.test(v)&&btoa(atob(v))===v;
+const kinds=["STAGE","CUTOVER","REVOKE_KEY","REVOKE_PERMIT"] as const;
+type Kind=typeof kinds[number];
+const isKind=(v:unknown):v is Kind=>typeof v==="string"&&kinds.some(k=>k===v);
+type Identity={rootId:string;rootKeyId:string;clock:()=>number};
+export type AdminContext=Readonly<{rootId:string;rootKeyId:string;schemaVersion:3;epoch:number;operationId:string}>;
+export type AdminPolicy=Readonly<{version:string;issuers:readonly Readonly<{
+  keyId:string;actor:string;publicKeyPem:string;kinds:readonly Kind[];
+  clients:readonly string[];permitScopes:readonly string[];
+}>[]}>;
+const bytes=(value:unknown)=>new TextEncoder().encode(JSON.stringify(value));
+const strings=(v:unknown):v is string[]=>Array.isArray(v)&&v.length<=100&&v.every(id)&&new Set(v).size===v.length;
+export function createAdminCommandGate(db:DatabaseSync,cfg:Identity,policy:AdminPolicy){
+  const policyVersion=policy.version;
+  if(!id(policyVersion)||!Array.isArray(policy.issuers)||policy.issuers.length===0||policy.issuers.length>100)
+    throw Error("ADMIN_POLICY_INVALID");
+  const issuers=new Map<string,AdminPolicy["issuers"][number]>();
+  for(const i of policy.issuers){
+    if(!id(i.keyId)||!id(i.actor)||issuers.has(i.keyId)||typeof i.publicKeyPem!=="string"||i.publicKeyPem.length>4096||
+      createPublicKey(i.publicKeyPem).asymmetricKeyType!=="ed25519"||
+      !Array.isArray(i.kinds)||i.kinds.length===0||!i.kinds.every(isKind)||!strings(i.clients)||!strings(i.permitScopes))
+      throw Error("ADMIN_POLICY_INVALID");
+    issuers.set(i.keyId,{...i,kinds:[...i.kinds],clients:[...i.clients],permitScopes:[...i.permitScopes]});
+  }
+  // Reject unsigned v3 history instead of silently treating it as authenticated history.
+  // The independently sealed digest protects the rows; historical signature replay is deferred.
+  for(const row of db.prepare("SELECT detail FROM root_admin_audit").all()){
+    const detail=JSON.parse((row as {detail:string}).detail);
+    if(!Array.isArray(detail)||detail.length!==3||detail[0]!==ADMIN_COMMAND_DOMAIN||
+      !Array.isArray(detail[2])||detail[2][0]?.[7]!==policyVersion)
+      throw Error("ADMIN_UNSIGNED_HISTORY");
+  }
+  const rootId=cfg.rootId,rootKeyId=cfg.rootKeyId,clock=cfg.clock;
+  return (context:AdminContext,wire:string):number=>{
+    if(typeof wire!=="string"||wire.length>32000)throw Error("ADMIN_WIRE_INVALID");
+    let envelope:unknown;
+    try{envelope=JSON.parse(wire);}catch{throw Error("ADMIN_WIRE_INVALID");}
+    if(!Array.isArray(envelope)||envelope.length!==2||JSON.stringify(envelope)!==wire||
+      !Array.isArray(envelope[0])||envelope[0].length!==16||!sig(envelope[1]))throw Error("ADMIN_WIRE_INVALID");
+    const [f,signature]=envelope;
+    const [domain,r,k,version,epoch,anchorOp,issuerId,pv,actor,approval,op,rev,issued,expires,kind,p]=f;
+    if(domain!==ADMIN_COMMAND_DOMAIN||r!==rootId||k!==rootKeyId||version!==3||pv!==policyVersion||
+      !safe(epoch)||epoch!==context.epoch||anchorOp!==context.operationId||
+      !id(issuerId)||!id(actor)||!id(approval)||!hash(op)||!safe(rev)||!safe(issued)||!safe(expires)||
+      expires<=issued||expires-issued>MAX_WINDOW||!isKind(kind)||!Array.isArray(p))throw Error("ADMIN_COMMAND_INVALID");
+    const issuer=issuers.get(issuerId);
+    const a:Approval={actor,approval,operationId:op,expectedRevision:rev};
+    const guard=(actual:Approval,actualKind:string,detail:unknown)=>{
+      if(actual!==a||actualKind!==kind)throw Error("ADMIN_COMMAND_MISMATCH");
+      if(!issuer||issuer.actor!==actor||
+        !verify(null,bytes(f),issuer.publicKeyPem,Uint8Array.from(atob(signature),c=>c.charCodeAt(0))))throw Error("ADMIN_SIGNATURE_INVALID");
+      if(!issuer.kinds.includes(kind)||
+        !(kind==="REVOKE_PERMIT"?issuer.permitScopes:issuer.clients).includes(p[0]))
+        throw Error("ADMIN_SCOPE_DENIED");
+      const now=clock();
+      const floor=(db.prepare("SELECT time_floor FROM root_meta WHERE singleton=1").get() as {time_floor:number}|undefined)?.time_floor;
+      if(!safe(now)||!safe(floor)||now<floor)throw Error("ADMIN_CLOCK_ROLLBACK");
+      if(now<issued||now>=expires)throw Error("ADMIN_EXPIRED");
+      db.prepare("UPDATE root_meta SET time_floor=? WHERE singleton=1").run(now);
+      return [ADMIN_COMMAND_DOMAIN,detail,envelope];
+    };
+    const lifecycle=lifecycleMethods(db,{rootId,rootKeyId},fn=>rootTx(db,fn),guard);
+    // Dispatch only the signed, freshly parsed values. No second untrusted payload.
+    if(kind==="STAGE"&&p.length===5&&id(p[0])&&id(p[1])&&typeof p[2]==="string"&&strings(p[3])&&
+      JSON.stringify([...p[3]].sort())===JSON.stringify(p[3])&&sig(p[4]))
+      return lifecycle.stage({clientId:p[0],keyId:p[1],pem:p[2],scopes:p[3]},a,p[4]);
+    if(kind==="CUTOVER"&&p.length===3&&p.every(id))return lifecycle.cutover(p[0],p[1],p[2],a);
+    if(kind==="REVOKE_KEY"&&p.length===2&&p.every(id))return lifecycle.revokeKey(p[0],p[1],a);
+    if(kind==="REVOKE_PERMIT"&&p.length===3&&id(p[0])&&safe(p[1])&&p[1]>0&&hash(p[2]))
+      return lifecycle.revokePermit(p[0],p[1],p[2],a);
+    throw Error("ADMIN_PAYLOAD_INVALID");
+  };
+}

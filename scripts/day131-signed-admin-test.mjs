@@ -1,6 +1,9 @@
 // Day 131: opt-in signed admin commands in the real v3 root epoch.
 import assert from "node:assert/strict";
 import {DatabaseSync} from "node:sqlite";
+import {mkdtempSync,rmSync} from "node:fs";
+import {tmpdir} from "node:os";
+import {join} from "node:path";
 import {generateKeyPairSync,sign} from "node:crypto";
 import {provisionSQLiteRootAdmission} from "../dist/runtime/root-ingress.js";
 import {stageKeyFields} from "../dist/runtime/root-key-lifecycle.js";
@@ -9,8 +12,11 @@ import {provisionEpochAnchor,SQLiteEpochAnchor,openSignedAdminRootEpoch} from ".
 import {ADMIN_COMMAND_DOMAIN} from "../dist/runtime/root-admin-command.js";
 const pem=k=>k.publicKey.export({type:"spki",format:"pem"});
 const signature=(key,fields)=>sign(null,Buffer.from(JSON.stringify(fields)),key.privateKey).toString("base64");
-function fixture(){
-  const db=new DatabaseSync(":memory:"),adb=new DatabaseSync(":memory:");
+function fixture(persistent=false){
+  const dir=persistent?mkdtempSync(join(tmpdir(),"day131-admin-")):undefined;
+  const rootFile=dir?join(dir,"root.sqlite"):":memory:";
+  const anchorFile=dir?join(dir,"anchor.sqlite"):":memory:";
+  let db=new DatabaseSync(rootFile),adb=new DatabaseSync(anchorFile);
   const root=generateKeyPairSync("ed25519"),old=generateKeyPairSync("ed25519"),next=generateKeyPairSync("ed25519"),issuer=generateKeyPairSync("ed25519");
   const identity={rootId:"signed-root",rootKeyId:"root-key"};
   const pin={deploymentId:"scope-a",revision:1,policySha256:"a".repeat(64)};
@@ -21,7 +27,7 @@ function fixture(){
   ]},3);
   const snap=()=>canonicalRootV3Commitments(db,identity.rootId,identity.rootKeyId);
   provisionEpochAnchor(adb,identity,snap(),3);
-  const anchor=new SQLiteEpochAnchor(adb);
+  let anchor=new SQLiteEpochAnchor(adb);
   const policy={version:"policy-1",issuers:[{keyId:"issuer-1",actor:"admin",publicKeyPem:pem(issuer),
     kinds:["STAGE","CUTOVER","REVOKE_KEY","REVOKE_PERMIT"],clients:["client"],permitScopes:["scope-a"]}]};
   const open=()=>openSignedAdminRootEpoch(db,cfg,anchor,policy);
@@ -32,7 +38,9 @@ function fixture(){
       "issuer-1",policy.version,a.actor,a.approval,a.operationId,rev,1000,61000,kind,payload];
   };
   const wire=f=>JSON.stringify([f,signature(issuer,f)]);
-  return {db,adb,anchor,snap,open,approval,fields,wire,identity,next,issuer,pin,setNow:n=>{now=n;},close:()=>{db.close();adb.close();}};
+  return {get db(){return db;},get adb(){return adb;},get anchor(){return anchor;},snap,open,approval,fields,wire,identity,next,issuer,pin,policy,setNow:n=>{now=n;},
+    reopen(){assert.ok(dir);db.close();adb.close();db=new DatabaseSync(rootFile);adb=new DatabaseSync(anchorFile);anchor=new SQLiteEpochAnchor(adb);},
+    close(){try{db.close();adb.close();}finally{if(dir)rmSync(dir,{recursive:true,force:true});}}};
 }
 export function checkSignedAdmin(){
   const x=fixture();
@@ -81,5 +89,77 @@ export function checkSignedAdmin(){
       assert.throws(()=>s.seal(),/ANCHOR_SESSION_CLOSED/,name);
     }finally{x.close();}
   }
+  checkPersistentAdmin();
   console.log("Day 131 signed admin: all four actions, audit evidence, time floor, tamper, scope, epoch, expiry, actor, stale revision, rollback passed.");
+}
+
+/** Each rejected attempt uses its own disposable pair of databases: a failed
+ * command deliberately invalidates the epoch session. */
+function checkPersistentAdmin(){
+  const permit=x=>["scope-a",1,x.pin.policySha256];
+  for(const mode of ["same-session-replay","reissued-id","old-epoch","wrong-anchor-op","clock-rollback","audit-fault","tampered-history","wrong-kind","wrong-issuer"]){
+    const x=fixture(true);
+    try{
+      if(mode==="wrong-kind")x.policy.issuers[0].kinds=["REVOKE_KEY"];
+      const first=x.open();
+      x.setNow(2000);
+      const original=x.fields(first,"REVOKE_KEY",["client","old"],0);
+      const wire=x.wire(original);
+      assert.equal(first.executeAdmin(wire),1);
+      if(mode==="same-session-replay"){
+        const before=x.snap();
+        assert.throws(()=>first.executeAdmin(wire),/ADMIN_STALE_REVISION/);
+        assert.deepEqual(x.snap(),before);
+        x.reopen();
+        assert.equal(x.anchor.read().phase,"OPEN");
+        assert.throws(()=>x.open(),/ANCHOR_UNCERTAIN/);
+        continue;
+      }
+      const sealed=first.seal(),before=x.snap();
+      x.reopen();
+      assert.deepEqual(x.anchor.read(),sealed);
+      assert.deepEqual(x.snap(),before);
+      assert.equal(x.db.prepare("SELECT time_floor FROM root_meta").get().time_floor,2000);
+      const row=x.db.prepare("SELECT detail FROM root_admin_audit WHERE seq=1").get();
+      const evidence=JSON.parse(row.detail);
+      assert.deepEqual(evidence[2],JSON.parse(wire));
+      if(mode==="tampered-history"){
+        const signature=evidence[2][1];
+        evidence[2][1]=(signature[0]==="A"?"B":"A")+signature.slice(1);
+        x.db.prepare("UPDATE root_admin_audit SET detail=? WHERE seq=1").run(JSON.stringify(evidence));
+        const changed=x.snap();
+        assert.equal(changed.adminCount,before.adminCount);
+        assert.equal(changed.auditHead,before.auditHead);
+        assert.notEqual(changed.adminHead,before.adminHead);
+        assert.notEqual(changed.stateDigest,before.stateDigest);
+        assert.throws(()=>x.open(),/ANCHOR_STATE_MISMATCH/);
+        assert.deepEqual(x.anchor.read(),sealed);
+        continue;
+      }
+      const second=x.open();
+      const f=x.fields(second,"REVOKE_PERMIT",permit(x),1);
+      let error;
+      if(mode==="reissued-id"){f[10]=original[10];error=/ADMIN_REPLAY/;}
+      if(mode==="old-epoch"){f[4]=original[4];f[5]=original[5];error=/ADMIN_COMMAND_INVALID/;}
+      if(mode==="wrong-anchor-op"){f[5]=original[5];error=/ADMIN_COMMAND_INVALID/;}
+      if(mode==="clock-rollback"){x.setNow(1999);error=/ADMIN_CLOCK_ROLLBACK/;}
+      if(mode==="wrong-kind"){error=/ADMIN_SCOPE_DENIED/;}
+      if(mode==="wrong-issuer"){f[6]="unknown-issuer";error=/ADMIN_SIGNATURE_INVALID/;}
+      if(mode==="audit-fault"){
+        x.setNow(3000);
+        x.db.exec("CREATE TRIGGER day131_persist_fault BEFORE INSERT ON root_admin_audit BEGIN SELECT RAISE(ABORT,'fixture persistent admin fault'); END");
+        error=/fixture persistent admin fault/;
+      }
+      assert.throws(()=>second.executeAdmin(x.wire(f)),error,mode);
+      if(mode==="audit-fault")x.db.exec("DROP TRIGGER day131_persist_fault");
+      assert.deepEqual(x.snap(),before,mode);
+      assert.throws(()=>second.seal(),/ANCHOR_SESSION_CLOSED/,mode);
+      x.reopen();
+      assert.deepEqual(x.snap(),before,mode);
+      assert.equal(x.db.prepare("SELECT time_floor FROM root_meta").get().time_floor,2000,mode);
+      assert.equal(x.anchor.read().phase,"OPEN",mode);
+      assert.throws(()=>x.open(),/ANCHOR_UNCERTAIN/,mode);
+    }finally{x.close();}
+  }
+  console.log("Day 131 persistent admin: exact replay, reissued ID, stale epoch/anchor ID, clock rollback, audit fault, historical signature tamper, denied kind, unknown issuer passed.");
 }

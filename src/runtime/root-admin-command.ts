@@ -6,6 +6,7 @@ import {createPublicKey,verify} from "node:crypto";
 import {lifecycleMethods,type Approval} from "./root-key-lifecycle.js";
 import {rootTx} from "./root-ingress.js";
 export const ADMIN_COMMAND_DOMAIN="agent.root.admin-command.v1";
+export const PINNED_ADMIN_COMMAND_DOMAIN="agent.root.admin-command.v2";
 const MAX_WINDOW=60000;
 const id=(v:unknown):v is string=>typeof v==="string"&&/^[A-Za-z0-9._:-]{1,128}$/.test(v);
 const hash=(v:unknown):v is string=>typeof v==="string"&&/^[a-f0-9]{64}$/.test(v);
@@ -15,14 +16,16 @@ const kinds=["STAGE","CUTOVER","REVOKE_KEY","REVOKE_PERMIT"] as const;
 type Kind=typeof kinds[number];
 const isKind=(v:unknown):v is Kind=>typeof v==="string"&&kinds.some(k=>k===v);
 type Identity={rootId:string;rootKeyId:string;clock:()=>number};
-export type AdminContext=Readonly<{rootId:string;rootKeyId:string;schemaVersion:3;epoch:number;operationId:string}>;
+export type AdminContext=Readonly<{rootId:string;rootKeyId:string;schemaVersion:3;epoch:number;operationId:string;policyDigest?:string}>;
 export type AdminPolicy=Readonly<{version:string;issuers:readonly Readonly<{
   keyId:string;actor:string;publicKeyPem:string;kinds:readonly Kind[];
   clients:readonly string[];permitScopes:readonly string[];
 }>[]}>;
 const bytes=(value:unknown)=>new TextEncoder().encode(JSON.stringify(value));
 const strings=(v:unknown):v is string[]=>Array.isArray(v)&&v.length<=100&&v.every(id)&&new Set(v).size===v.length;
-export function createAdminCommandGate(db:DatabaseSync,cfg:Identity,policy:AdminPolicy){
+export function createAdminCommandGate(db:DatabaseSync,cfg:Identity,policy:AdminPolicy,policyDigest?:string){
+  const commandDomain=policyDigest===undefined?ADMIN_COMMAND_DOMAIN:PINNED_ADMIN_COMMAND_DOMAIN;
+  if(policyDigest!==undefined&&!hash(policyDigest))throw Error("ADMIN_POLICY_INVALID");
   const policyVersion=policy.version;
   if(!id(policyVersion)||!Array.isArray(policy.issuers)||policy.issuers.length===0||policy.issuers.length>100)
     throw Error("ADMIN_POLICY_INVALID");
@@ -38,8 +41,9 @@ export function createAdminCommandGate(db:DatabaseSync,cfg:Identity,policy:Admin
   // The independently sealed digest protects the rows; historical signature replay is deferred.
   for(const row of db.prepare("SELECT detail FROM root_admin_audit").all()){
     const detail=JSON.parse((row as {detail:string}).detail);
-    if(!Array.isArray(detail)||detail.length!==3||detail[0]!==ADMIN_COMMAND_DOMAIN||
-      !Array.isArray(detail[2])||detail[2][0]?.[7]!==policyVersion)
+    if(!Array.isArray(detail)||detail.length!==3||detail[0]!==commandDomain||
+      !Array.isArray(detail[2])||detail[2][0]?.[7]!==policyVersion||
+      (policyDigest!==undefined&&(detail[2][0]?.[0]!==commandDomain||detail[2][0]?.[16]!==policyDigest)))
       throw Error("ADMIN_UNSIGNED_HISTORY");
   }
   const rootId=cfg.rootId,rootKeyId=cfg.rootKeyId,clock=cfg.clock;
@@ -48,10 +52,10 @@ export function createAdminCommandGate(db:DatabaseSync,cfg:Identity,policy:Admin
     let envelope:unknown;
     try{envelope=JSON.parse(wire);}catch{throw Error("ADMIN_WIRE_INVALID");}
     if(!Array.isArray(envelope)||envelope.length!==2||JSON.stringify(envelope)!==wire||
-      !Array.isArray(envelope[0])||envelope[0].length!==16||!sig(envelope[1]))throw Error("ADMIN_WIRE_INVALID");
+      !Array.isArray(envelope[0])||envelope[0].length!==(policyDigest===undefined?16:17)||!sig(envelope[1]))throw Error("ADMIN_WIRE_INVALID");
     const [f,signature]=envelope;
     const [domain,r,k,version,epoch,anchorOp,issuerId,pv,actor,approval,op,rev,issued,expires,kind,p]=f;
-    if(domain!==ADMIN_COMMAND_DOMAIN||r!==rootId||k!==rootKeyId||version!==3||pv!==policyVersion||
+    if((policyDigest!==undefined&&(f[16]!==policyDigest||context.policyDigest!==policyDigest))||domain!==commandDomain||r!==rootId||k!==rootKeyId||version!==3||pv!==policyVersion||
       !safe(epoch)||epoch!==context.epoch||anchorOp!==context.operationId||
       !id(issuerId)||!id(actor)||!id(approval)||!hash(op)||!safe(rev)||!safe(issued)||!safe(expires)||
       expires<=issued||expires-issued>MAX_WINDOW||!isKind(kind)||!Array.isArray(p))throw Error("ADMIN_COMMAND_INVALID");
@@ -69,7 +73,7 @@ export function createAdminCommandGate(db:DatabaseSync,cfg:Identity,policy:Admin
       if(!safe(now)||!safe(floor)||now<floor)throw Error("ADMIN_CLOCK_ROLLBACK");
       if(now<issued||now>=expires)throw Error("ADMIN_EXPIRED");
       db.prepare("UPDATE root_meta SET time_floor=? WHERE singleton=1").run(now);
-      return [ADMIN_COMMAND_DOMAIN,detail,envelope];
+      return [commandDomain,detail,envelope];
     };
     const lifecycle=lifecycleMethods(db,{rootId,rootKeyId},fn=>rootTx(db,fn),guard);
     // Dispatch only the signed, freshly parsed values. No second untrusted payload.

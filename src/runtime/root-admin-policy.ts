@@ -32,6 +32,6 @@ export function snapshotAdminPolicy(input:AdminPolicy){
   }).sort((a,b)=>a.issuer.keyId<b.issuer.keyId?-1:a.issuer.keyId>b.issuer.keyId?1:0);
   const policy:AdminPolicy=Object.freeze({version:input.version,issuers:Object.freeze(rows.map(r=>r.issuer))});
   const tuple=["agent.root.admin-policy.v1",policy.version,rows.map(({issuer:i,spkiSha256})=>[i.keyId,i.actor,spkiSha256,i.kinds,i.clients,i.permitScopes])];
-  const digest=createHash("sha256").update(JSON.stringify(tuple)).digest("hex");
+  const digest=createHash("sha256").update(new TextEncoder().encode(JSON.stringify(tuple))).digest("hex");
   return Object.freeze({policy,digest});
 }

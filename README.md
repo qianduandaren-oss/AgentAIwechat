@@ -1644,3 +1644,6 @@ The existing Day 99 composite regression supplies the Day 107 fixture inputs onl
 
 ### Day 131 — signed admin commands and persistent authorization regression (synthetic NO_GO)
 [Design](docs/day131-morning-authenticated-admin-commands.md) and [regression](docs/day131-evening-admin-authorization-regression.md). Opt-in v3 command gate, trusted issuer/kind/target, epoch + operation ID, ACL revision, time floor, atomic evidence and persistent replay/rollback tests in the existing Day 117 matrix. Check CI at code SHA e56f03b. No production IAM, policy-content pin, independent anchor custody or historical signature replay.
+
+### Day 132 — pinned administrator policy and substitution regression (synthetic NO_GO)
+[Design](docs/day132-morning-admin-policy-content-binding.md) and [regression](docs/day132-evening-policy-substitution-regression.md). Canonical SPKI-based policy digest, persistent independent pin, v2 signed command, immutable snapshot, persisted substitution and compatibility tests in the existing Day 117 matrix. Verify CI at code SHA d30674f. No policy migration, remote anchor custody, production fencing or historical signature replay.

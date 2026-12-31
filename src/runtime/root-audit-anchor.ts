@@ -7,26 +7,28 @@ import { randomBytes } from "node:crypto";
 import { canonicalRootAuditCommitments, canonicalRootV3Commitments } from "./root-recovery-startup.js";
 import { openSQLiteRootAdmission } from "./root-ingress.js";
 import {createAdminCommandGate,type AdminPolicy,type AdminContext} from "./root-admin-command.js";
+import {snapshotAdminPolicy} from "./root-admin-policy.js";
 
 type Commitment=Readonly<{auditCount:number;auditHead:string;stateDigest:string;adminCount?:number;adminHead?:string}>;
 type Identity=Readonly<{rootId:string;rootKeyId:string}>;
 export type EpochAnchor=Readonly<Identity & Commitment & {
-  schemaVersion:2|3;epoch:number;phase:"SEALED"|"OPEN";operationId:string|null
+  schemaVersion:2|3;epoch:number;phase:"SEALED"|"OPEN";operationId:string|null;policyDigest?:string
 }>;
 const safe=(v:unknown):v is number=>typeof v==="number"&&Number.isSafeInteger(v)&&v>=0;
 const hash=(v:unknown):v is string=>typeof v==="string"&&/^[a-f0-9]{64}$/.test(v);
 const id=(v:unknown):v is string=>typeof v==="string"&&/^[A-Za-z0-9._:-]{1,128}$/.test(v);
 const encode=(a:EpochAnchor)=>JSON.stringify([a.rootId,a.rootKeyId,a.schemaVersion,a.epoch,
-  a.phase,a.auditCount,a.auditHead,a.stateDigest,a.operationId,...(a.schemaVersion===3?[a.adminCount,a.adminHead]:[])]);
+  a.phase,a.auditCount,a.auditHead,a.stateDigest,a.operationId,...(a.schemaVersion===3?[a.adminCount,a.adminHead]:[]),...(a.policyDigest===undefined?[]:["agent.root.anchor.policy.v1",a.policyDigest])]);
 function decode(raw:string):EpochAnchor {
   const p:unknown=JSON.parse(raw);
-  if(!Array.isArray(p)||(p.length!==9&&p.length!==11))throw Error("ANCHOR_INVALID");
-  const [rootId,rootKeyId,version,epoch,phase,auditCount,auditHead,stateDigest,operationId,adminCount,adminHead]=p;
+  if(!Array.isArray(p)||(p.length!==9&&p.length!==11&&p.length!==13))throw Error("ANCHOR_INVALID");
+  const [rootId,rootKeyId,version,epoch,phase,auditCount,auditHead,stateDigest,operationId,adminCount,adminHead,format,policyDigest]=p;
+  if(p.length===13&&(version!==3||format!=="agent.root.anchor.policy.v1"||!hash(policyDigest)))throw Error("ANCHOR_INVALID");
   if(!id(rootId)||!id(rootKeyId)||(version!==2&&version!==3)||!safe(epoch)||!safe(auditCount)||auditCount>10000||
     !hash(auditHead)||!hash(stateDigest)||(version===3&&(!safe(adminCount)||adminCount>10000||!hash(adminHead)))||
     !((phase==="SEALED"&&operationId===null)||(phase==="OPEN"&&hash(operationId))))
     throw Error("ANCHOR_INVALID");
-  const a:EpochAnchor=Object.freeze({rootId,rootKeyId,schemaVersion:version,epoch,phase,auditCount,auditHead,stateDigest,operationId,...(version===3?{adminCount,adminHead}:{})});
+  const a:EpochAnchor=Object.freeze({rootId,rootKeyId,schemaVersion:version,epoch,phase,auditCount,auditHead,stateDigest,operationId,...(version===3?{adminCount,adminHead}:{}),...(p.length===13?{policyDigest}:{})});
   if(encode(a)!==raw)throw Error("ANCHOR_INVALID");
   return a;
 }
@@ -34,9 +36,10 @@ const equal=(a:EpochAnchor,b:EpochAnchor)=>encode(a)===encode(b);
 const matches=(a:Commitment,b:Commitment)=>a.auditCount===b.auditCount&&a.auditHead===b.auditHead&&a.stateDigest===b.stateDigest&&a.adminCount===b.adminCount&&a.adminHead===b.adminHead;
 
 /** Explicit, one-time trusted provisioning. Never invoke on restore or an unknown candidate. */
-export function provisionEpochAnchor(db:DatabaseSync,identity:Identity,genesis:Commitment,version:2|3=2):void {
+export function provisionEpochAnchor(db:DatabaseSync,identity:Identity,genesis:Commitment,version:2|3=2,policyDigest?:string):void {
+  if(policyDigest!==undefined&&(version!==3||!hash(policyDigest)))throw Error("ANCHOR_POLICY_INVALID");
   if(genesis.auditCount!==0||(version===3&&genesis.adminCount!==0))throw Error("ANCHOR_GENESIS_REQUIRED");
-  const a=decode(encode({...identity,...genesis,schemaVersion:version,epoch:0,phase:"SEALED",operationId:null}));
+  const a=decode(encode({...identity,...genesis,schemaVersion:version,epoch:0,phase:"SEALED",operationId:null,policyDigest}));
   db.exec("PRAGMA synchronous=FULL; BEGIN IMMEDIATE");
   try {
     db.exec("CREATE TABLE root_epoch_anchor(singleton INTEGER PRIMARY KEY CHECK(singleton=1),record TEXT NOT NULL)");
@@ -85,15 +88,18 @@ type RootConfig=Parameters<typeof openSQLiteRootAdmission>[1];
  * Direct legacy handler, raw DB access and untrusted callbacks must not escape the operator.
  * No automatic retry after uncertain writes. No asynchronous work is accepted here.
  */
-function openEpoch(db:DatabaseSync,config:RootConfig,anchor:SQLiteEpochAnchor,version:2|3,policy?:AdminPolicy){
+function openEpoch(db:DatabaseSync,config:RootConfig,anchor:SQLiteEpochAnchor,version:2|3,policy?:AdminPolicy,pinned=false){
   const prior=anchor.read();
   if(prior.phase!=="SEALED")throw Error("ANCHOR_UNCERTAIN");
   if(prior.schemaVersion!==version||prior.rootId!==config.rootId||prior.rootKeyId!==config.rootKeyId)throw Error("ANCHOR_IDENTITY");
   const commitments=()=>version===3?canonicalRootV3Commitments(db,config.rootId,config.rootKeyId,prior.auditCount,prior.adminCount!):canonicalRootAuditCommitments(db,config.rootId,config.rootKeyId,prior.auditCount);
   if(!matches(prior,commitments()))throw Error("ANCHOR_STATE_MISMATCH");
-  const gate=policy?createAdminCommandGate(db,config,policy):undefined;
+  if(pinned!==(prior.policyDigest!==undefined))throw Error("ANCHOR_POLICY_MODE");
+  const snapshot=pinned&&policy?snapshotAdminPolicy(policy):undefined;
+  if(pinned&&(!snapshot||snapshot.digest!==prior.policyDigest))throw Error("ANCHOR_POLICY_MISMATCH");
+  const gate=policy?createAdminCommandGate(db,config,snapshot?.policy??policy,snapshot?.digest):undefined;
   const opened=anchor.begin(prior); // no local mutation before durable OPEN
-  const context:AdminContext=Object.freeze({rootId:config.rootId,rootKeyId:config.rootKeyId,schemaVersion:3,epoch:opened.epoch,operationId:opened.operationId!});
+  const context:AdminContext=Object.freeze({rootId:config.rootId,rootKeyId:config.rootKeyId,schemaVersion:3,epoch:opened.epoch,operationId:opened.operationId!,...(snapshot?{policyDigest:snapshot.digest}:{})});
   const handler=openSQLiteRootAdmission(db,config,version);
   let active=true,busy=false;
   function run<T>(fn:()=>T):T {
@@ -131,4 +137,10 @@ export function openAnchoredRootEpoch(db:DatabaseSync,config:RootConfig,anchor:S
 export function openSignedAdminRootEpoch(db:DatabaseSync,config:RootConfig,anchor:SQLiteEpochAnchor,policy:AdminPolicy){
   if(!policy)throw Error("ADMIN_POLICY_REQUIRED");
   return openEpoch(db,config,anchor,3,policy).signed;
+}
+
+/** Explicit pinned-policy mode: never upgrade a candidate or downgrade to legacy. */
+export function openPinnedAdminRootEpoch(db:DatabaseSync,config:RootConfig,anchor:SQLiteEpochAnchor,policy:AdminPolicy){
+  if(!policy)throw Error("ADMIN_POLICY_REQUIRED");
+  return openEpoch(db,config,anchor,3,policy,true).signed;
 }

@@ -8,11 +8,12 @@ import {generateKeyPairSync,sign} from "node:crypto";
 import {provisionSQLiteRootAdmission} from "../dist/runtime/root-ingress.js";
 import {stageKeyFields} from "../dist/runtime/root-key-lifecycle.js";
 import {canonicalRootV3Commitments} from "../dist/runtime/root-recovery-startup.js";
-import {provisionEpochAnchor,SQLiteEpochAnchor,openSignedAdminRootEpoch} from "../dist/runtime/root-audit-anchor.js";
-import {ADMIN_COMMAND_DOMAIN} from "../dist/runtime/root-admin-command.js";
+import {provisionEpochAnchor,SQLiteEpochAnchor,openSignedAdminRootEpoch,openPinnedAdminRootEpoch,openAnchoredRootEpoch} from "../dist/runtime/root-audit-anchor.js";
+import {snapshotAdminPolicy} from "../dist/runtime/root-admin-policy.js";
+import {ADMIN_COMMAND_DOMAIN,PINNED_ADMIN_COMMAND_DOMAIN} from "../dist/runtime/root-admin-command.js";
 const pem=k=>k.publicKey.export({type:"spki",format:"pem"});
 const signature=(key,fields)=>sign(null,Buffer.from(JSON.stringify(fields)),key.privateKey).toString("base64");
-function fixture(persistent=false){
+function fixture(persistent=false,pinned=false){
   const dir=persistent?mkdtempSync(join(tmpdir(),"day131-admin-")):undefined;
   const rootFile=dir?join(dir,"root.sqlite"):":memory:";
   const anchorFile=dir?join(dir,"anchor.sqlite"):":memory:";
@@ -26,19 +27,22 @@ function fixture(persistent=false){
     {clientId:"client",clientKeyId:"old",publicKeyPem:pem(old),scopes:["scope-a"]}
   ]},3);
   const snap=()=>canonicalRootV3Commitments(db,identity.rootId,identity.rootKeyId);
-  provisionEpochAnchor(adb,identity,snap(),3);
-  let anchor=new SQLiteEpochAnchor(adb);
   const policy={version:"policy-1",issuers:[{keyId:"issuer-1",actor:"admin",publicKeyPem:pem(issuer),
     kinds:["STAGE","CUTOVER","REVOKE_KEY","REVOKE_PERMIT"],clients:["client"],permitScopes:["scope-a"]}]};
-  const open=()=>openSignedAdminRootEpoch(db,cfg,anchor,policy);
+  const digest=pinned?snapshotAdminPolicy(policy).digest:undefined;
+  provisionEpochAnchor(adb,identity,snap(),3,digest);
+  let anchor=new SQLiteEpochAnchor(adb);
+  const open=()=>pinned?openPinnedAdminRootEpoch(db,cfg,anchor,policy):openSignedAdminRootEpoch(db,cfg,anchor,policy);
+  const legacy=()=>openSignedAdminRootEpoch(db,cfg,anchor,policy);
+  const raw=()=>openAnchoredRootEpoch(db,cfg,anchor,3);
   const approval=rev=>({actor:"admin",approval:"approved",operationId:(rev+1).toString(16).padStart(64,"0"),expectedRevision:rev});
   const fields=(session,kind,payload,rev)=>{
     const a=approval(rev);
-    return [ADMIN_COMMAND_DOMAIN,identity.rootId,identity.rootKeyId,3,session.context.epoch,session.context.operationId,
-      "issuer-1",policy.version,a.actor,a.approval,a.operationId,rev,1000,61000,kind,payload];
+    return [pinned?PINNED_ADMIN_COMMAND_DOMAIN:ADMIN_COMMAND_DOMAIN,identity.rootId,identity.rootKeyId,3,session.context.epoch,session.context.operationId,
+      "issuer-1",policy.version,a.actor,a.approval,a.operationId,rev,1000,61000,kind,payload,...(pinned?[digest]:[])];
   };
   const wire=f=>JSON.stringify([f,signature(issuer,f)]);
-  return {get db(){return db;},get adb(){return adb;},get anchor(){return anchor;},snap,open,approval,fields,wire,identity,next,issuer,pin,policy,setNow:n=>{now=n;},
+  return {get db(){return db;},get adb(){return adb;},get anchor(){return anchor;},snap,open,legacy,raw,digest,approval,fields,wire,identity,next,issuer,pin,policy,setNow:n=>{now=n;},
     reopen(){assert.ok(dir);db.close();adb.close();db=new DatabaseSync(rootFile);adb=new DatabaseSync(anchorFile);anchor=new SQLiteEpochAnchor(adb);},
     close(){try{db.close();adb.close();}finally{if(dir)rmSync(dir,{recursive:true,force:true});}}};
 }
@@ -90,6 +94,7 @@ export function checkSignedAdmin(){
     }finally{x.close();}
   }
   checkPersistentAdmin();
+  checkPinnedPolicy();
   console.log("Day 131 signed admin: all four actions, audit evidence, time floor, tamper, scope, epoch, expiry, actor, stale revision, rollback passed.");
 }
 
@@ -162,4 +167,43 @@ function checkPersistentAdmin(){
     }finally{x.close();}
   }
   console.log("Day 131 persistent admin: exact replay, reissued ID, stale epoch/anchor ID, clock rollback, audit fault, historical signature tamper, denied kind, unknown issuer passed.");
+}
+
+/** Day 132 core integration: real gate, independently provisioned anchor. */
+function checkPinnedPolicy(){
+  const x=fixture(false,true);
+  try{
+    const before=x.anchor.read(),state=x.snap(),p=x.policy.issuers[0];
+    const digest=x.digest;
+    assert.equal(snapshotAdminPolicy(x.policy).digest,digest);
+    p.kinds.reverse();
+    p.publicKeyPem=p.publicKeyPem.replaceAll("\n","\r\n");
+    assert.equal(snapshotAdminPolicy(x.policy).digest,digest);
+    p.permitScopes.push("scope-b");
+    assert.notEqual(snapshotAdminPolicy(x.policy).digest,digest);
+    assert.throws(()=>x.open(),/ANCHOR_POLICY_MISMATCH/);
+    assert.deepEqual(x.anchor.read(),before);
+    assert.deepEqual(x.snap(),state);
+    p.permitScopes.pop();
+    assert.throws(()=>x.legacy(),/ANCHOR_POLICY_MODE/);
+    assert.throws(()=>x.raw(),/ANCHOR_POLICY_MODE/);
+    const s=x.open();
+    assert.equal(s.context.policyDigest,digest);
+    p.permitScopes.length=0; // snapshot, not caller's mutable object
+    const f=x.fields(s,"REVOKE_PERMIT",["scope-a",1,x.pin.policySha256],0);
+    assert.equal(s.executeAdmin(x.wire(f)),1);
+    assert.equal(s.seal().policyDigest,digest);
+    p.permitScopes.push("scope-a");
+    assert.equal(x.open().seal().policyDigest,digest);
+  }finally{x.close();}
+  const y=fixture(false,true);
+  try{
+    const before=y.snap(),s=y.open(),f=y.fields(s,"REVOKE_PERMIT",["scope-a",1,y.pin.policySha256],0);
+    f[16]="b".repeat(64);
+    assert.throws(()=>s.executeAdmin(y.wire(f)),/ADMIN_COMMAND_INVALID/);
+    assert.deepEqual(y.snap(),before);
+    assert.equal(y.anchor.read().phase,"OPEN");
+    assert.throws(()=>s.seal(),/ANCHOR_SESSION_CLOSED/);
+  }finally{y.close();}
+  console.log("Day 132 pinned policy: canonical equivalence, substitution, downgrade, immutable session, valid command and wrong digest passed.");
 }

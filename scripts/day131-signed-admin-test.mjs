@@ -13,7 +13,7 @@ import {snapshotAdminPolicy} from "../dist/runtime/root-admin-policy.js";
 import {ADMIN_COMMAND_DOMAIN,PINNED_ADMIN_COMMAND_DOMAIN} from "../dist/runtime/root-admin-command.js";
 const pem=k=>k.publicKey.export({type:"spki",format:"pem"});
 const signature=(key,fields)=>sign(null,Buffer.from(JSON.stringify(fields)),key.privateKey).toString("base64");
-function fixture(persistent=false,pinned=false){
+function fixture(persistent=false,pinned=false,configure=()=>{}){
   const dir=persistent?mkdtempSync(join(tmpdir(),"day131-admin-")):undefined;
   const rootFile=dir?join(dir,"root.sqlite"):":memory:";
   const anchorFile=dir?join(dir,"anchor.sqlite"):":memory:";
@@ -29,12 +29,14 @@ function fixture(persistent=false,pinned=false){
   const snap=()=>canonicalRootV3Commitments(db,identity.rootId,identity.rootKeyId);
   const policy={version:"policy-1",issuers:[{keyId:"issuer-1",actor:"admin",publicKeyPem:pem(issuer),
     kinds:["STAGE","CUTOVER","REVOKE_KEY","REVOKE_PERMIT"],clients:["client"],permitScopes:["scope-a"]}]};
+  configure(policy);
   const digest=pinned?snapshotAdminPolicy(policy).digest:undefined;
   provisionEpochAnchor(adb,identity,snap(),3,digest);
   let anchor=new SQLiteEpochAnchor(adb);
   const open=()=>pinned?openPinnedAdminRootEpoch(db,cfg,anchor,policy):openSignedAdminRootEpoch(db,cfg,anchor,policy);
   const legacy=()=>openSignedAdminRootEpoch(db,cfg,anchor,policy);
   const raw=()=>openAnchoredRootEpoch(db,cfg,anchor,3);
+  const pinnedOpen=()=>openPinnedAdminRootEpoch(db,cfg,anchor,policy);
   const approval=rev=>({actor:"admin",approval:"approved",operationId:(rev+1).toString(16).padStart(64,"0"),expectedRevision:rev});
   const fields=(session,kind,payload,rev)=>{
     const a=approval(rev);
@@ -42,7 +44,7 @@ function fixture(persistent=false,pinned=false){
       "issuer-1",policy.version,a.actor,a.approval,a.operationId,rev,1000,61000,kind,payload,...(pinned?[digest]:[])];
   };
   const wire=f=>JSON.stringify([f,signature(issuer,f)]);
-  return {get db(){return db;},get adb(){return adb;},get anchor(){return anchor;},snap,open,legacy,raw,digest,approval,fields,wire,identity,next,issuer,pin,policy,setNow:n=>{now=n;},
+  return {get db(){return db;},get adb(){return adb;},get anchor(){return anchor;},snap,open,legacy,raw,pinnedOpen,digest,approval,fields,wire,identity,next,issuer,pin,policy,setNow:n=>{now=n;},
     reopen(){assert.ok(dir);db.close();adb.close();db=new DatabaseSync(rootFile);adb=new DatabaseSync(anchorFile);anchor=new SQLiteEpochAnchor(adb);},
     close(){try{db.close();adb.close();}finally{if(dir)rmSync(dir,{recursive:true,force:true});}}};
 }
@@ -95,6 +97,7 @@ export function checkSignedAdmin(){
   }
   checkPersistentAdmin();
   checkPinnedPolicy();
+  checkPersistentPinnedPolicy();
   console.log("Day 131 signed admin: all four actions, audit evidence, time floor, tamper, scope, epoch, expiry, actor, stale revision, rollback passed.");
 }
 
@@ -206,4 +209,109 @@ function checkPinnedPolicy(){
     assert.throws(()=>s.seal(),/ANCHOR_SESSION_CLOSED/);
   }finally{y.close();}
   console.log("Day 132 pinned policy: canonical equivalence, substitution, downgrade, immutable session, valid command and wrong digest passed.");
+}
+
+/** Day 132 evening: real file reopen, same-version policy substitution,
+ * canonical equivalence and explicit protocol incompatibility. */
+function checkPersistentPinnedPolicy(){
+  const x=fixture(true,true,policy=>{
+    policy.issuers[0].permitScopes.push("scope-c");
+    policy.issuers.push({...policy.issuers[0],keyId:"issuer-2",
+      actor:"other-admin",publicKeyPem:pem(generateKeyPairSync("ed25519")),
+      kinds:["REVOKE_PERMIT"],clients:[],permitScopes:["scope-c"]});
+  });
+  try{
+    const first=x.open();
+    const wire=x.wire(x.fields(first,"REVOKE_KEY",["client","old"],0));
+    assert.equal(first.executeAdmin(wire),1);
+    const sealed=first.seal(),before=x.snap();
+    x.reopen();
+    assert.deepEqual(x.anchor.read(),sealed);
+    assert.equal(sealed.policyDigest,x.digest);
+    const p=x.policy.issuers[0];
+    for(const [label,change,restore] of [
+      ["key",()=>{p.publicKeyPem=pem(x.next);},()=>{p.publicKeyPem=pem(x.issuer);}],
+      ["actor",()=>{p.actor="other";},()=>{p.actor="admin";}],
+      ["scope",()=>{p.permitScopes.push("scope-b");},()=>{p.permitScopes.pop();}],
+      ["client",()=>{p.clients.push("other-client");},()=>{p.clients.pop();}],
+      ["kind",()=>{p.kinds.pop();},()=>{p.kinds.push("REVOKE_PERMIT");}],
+      ["version",()=>{x.policy.version="policy-2";},()=>{x.policy.version="policy-1";}]
+    ]){
+      change();
+      assert.notEqual(snapshotAdminPolicy(x.policy).digest,x.digest,label);
+      assert.throws(()=>x.open(),/ANCHOR_POLICY_MISMATCH/,label);
+      assert.deepEqual(x.anchor.read(),sealed,label);
+      assert.deepEqual(x.snap(),before,label);
+      restore();
+    }
+    for(const [label,change,restore] of [
+      ["duplicate issuer",()=>x.policy.issuers.push({...p}),()=>x.policy.issuers.pop()],
+      ["duplicate scope",()=>p.permitScopes.push("scope-a"),()=>p.permitScopes.pop()],
+      ["unknown field",()=>{p.extra=true;},()=>{delete p.extra;}],
+      ["private key",()=>{p.publicKeyPem=x.issuer.privateKey.export({type:"pkcs8",format:"pem"});},()=>{p.publicKeyPem=pem(x.issuer);}],
+      ["wrong algorithm",()=>{p.publicKeyPem=pem(generateKeyPairSync("x25519"));},()=>{p.publicKeyPem=pem(x.issuer);}]
+    ]){
+      change();
+      assert.throws(()=>x.open(),/ADMIN_POLICY_INVALID/,label);
+      assert.deepEqual(x.anchor.read(),sealed,label);
+      assert.deepEqual(x.snap(),before,label);
+      restore();
+    }
+    p.kinds.reverse();
+    p.permitScopes.reverse();
+    p.publicKeyPem=p.publicKeyPem.replaceAll("\n","\r\n");
+    x.policy.issuers.reverse();
+    assert.equal(snapshotAdminPolicy(x.policy).digest,x.digest);
+    assert.throws(()=>x.legacy(),/ANCHOR_POLICY_MODE/);
+    assert.throws(()=>x.raw(),/ANCHOR_POLICY_MODE/);
+    assert.deepEqual(x.anchor.read(),sealed);
+    const second=x.open();
+    assert.equal(second.executeAdmin(x.wire(x.fields(second,"REVOKE_PERMIT",["scope-a",1,x.pin.policySha256],1))),2);
+    const final=second.seal();
+    x.reopen();
+    assert.deepEqual(x.anchor.read(),final);
+    assert.equal(final.policyDigest,x.digest);
+    assert.equal(final.adminCount,2);
+    const rows=x.db.prepare("SELECT detail FROM root_admin_audit ORDER BY seq").all();
+    for(const row of rows){
+      const evidence=JSON.parse(row.detail);
+      assert.equal(evidence[0],PINNED_ADMIN_COMMAND_DOMAIN);
+      assert.equal(evidence[2][0][16],x.digest);
+    }
+    assert.equal(x.open().seal().policyDigest,x.digest);
+  }finally{x.close();}
+  for(const mode of ["wrong-domain","legacy-shape","wrong-digest"]){
+    const y=fixture(true,true);
+    try{
+      const before=y.snap(),s=y.open();
+      const f=y.fields(s,"REVOKE_PERMIT",["scope-a",1,y.pin.policySha256],0);
+      if(mode==="wrong-domain")f[0]=ADMIN_COMMAND_DOMAIN;
+      if(mode==="legacy-shape"){f[0]=ADMIN_COMMAND_DOMAIN;f.pop();}
+      if(mode==="wrong-digest")f[16]="b".repeat(64);
+      assert.throws(()=>s.executeAdmin(y.wire(f)),mode==="legacy-shape"?/ADMIN_WIRE_INVALID/:/ADMIN_COMMAND_INVALID/,mode);
+      assert.deepEqual(y.snap(),before,mode);
+      assert.throws(()=>s.seal(),/ANCHOR_SESSION_CLOSED/,mode);
+      y.reopen();
+      assert.deepEqual(y.snap(),before,mode);
+      assert.equal(y.anchor.read().phase,"OPEN");
+      assert.equal(y.anchor.read().policyDigest,y.digest);
+      assert.throws(()=>y.open(),/ANCHOR_UNCERTAIN/);
+    }finally{y.close();}
+  }
+  const old=fixture(true);
+  try{
+    const sealed=old.anchor.read(),before=old.snap();
+    old.reopen();
+    assert.throws(()=>old.pinnedOpen(),/ANCHOR_POLICY_MODE/);
+    assert.deepEqual(old.anchor.read(),sealed);
+    assert.deepEqual(old.snap(),before);
+    const s=old.open();
+    assert.equal(s.executeAdmin(old.wire(old.fields(s,"REVOKE_KEY",["client","old"],0))),1);
+    const final=s.seal();
+    old.reopen();
+    assert.deepEqual(old.anchor.read(),final);
+    assert.equal(final.policyDigest,undefined);
+    assert.equal(old.open().seal().adminCount,1);
+  }finally{old.close();}
+  console.log("Day 132 persistent policy: six substitutions, five invalid policies, canonical equivalence, both mode boundaries, three command failures and v1 compatibility passed.");
 }

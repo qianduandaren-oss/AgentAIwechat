@@ -8,9 +8,10 @@ import {generateKeyPairSync,sign} from "node:crypto";
 import {provisionSQLiteRootAdmission} from "../dist/runtime/root-ingress.js";
 import {stageKeyFields} from "../dist/runtime/root-key-lifecycle.js";
 import {canonicalRootV3Commitments} from "../dist/runtime/root-recovery-startup.js";
-import {provisionEpochAnchor,SQLiteEpochAnchor,openSignedAdminRootEpoch,openPinnedAdminRootEpoch,openAnchoredRootEpoch} from "../dist/runtime/root-audit-anchor.js";
+import {provisionEpochAnchor,SQLiteEpochAnchor,openSignedAdminRootEpoch,openPinnedAdminRootEpoch,openAnchoredRootEpoch,openTransitionAdminRootEpoch} from "../dist/runtime/root-audit-anchor.js";
 import {snapshotAdminPolicy} from "../dist/runtime/root-admin-policy.js";
 import {ADMIN_COMMAND_DOMAIN,PINNED_ADMIN_COMMAND_DOMAIN} from "../dist/runtime/root-admin-command.js";
+import {provisionTransitionAnchor,SQLiteTransitionAnchor,policyTransitionFields} from "../dist/runtime/root-policy-transition.js";
 const pem=k=>k.publicKey.export({type:"spki",format:"pem"});
 const signature=(key,fields)=>sign(null,Buffer.from(JSON.stringify(fields)),key.privateKey).toString("base64");
 function fixture(persistent=false,pinned=false,configure=()=>{}){
@@ -98,6 +99,7 @@ export function checkSignedAdmin(){
   checkPersistentAdmin();
   checkPinnedPolicy();
   checkPersistentPinnedPolicy();
+  checkPolicyTransition();
   console.log("Day 131 signed admin: all four actions, audit evidence, time floor, tamper, scope, epoch, expiry, actor, stale revision, rollback passed.");
 }
 
@@ -314,4 +316,57 @@ function checkPersistentPinnedPolicy(){
     assert.equal(old.open().seal().adminCount,1);
   }finally{old.close();}
   console.log("Day 132 persistent policy: six substitutions, five invalid policies, canonical equivalence, both mode boundaries, three command failures and v1 compatibility passed.");
+}
+
+function checkPolicyTransition(){
+  const db=new DatabaseSync(":memory:"),adb=new DatabaseSync(":memory:");
+  try{
+    const root=generateKeyPairSync("ed25519"),client=generateKeyPairSync("ed25519"),aKey=generateKeyPairSync("ed25519"),bKey=generateKeyPairSync("ed25519"),gov=generateKeyPairSync("ed25519");
+    const identity={rootId:"transition-root",rootKeyId:"root-key"};
+    const permit={deploymentId:"scope-a",revision:1,policySha256:"a".repeat(64)};
+    let now=1000;
+    const cfg={...identity,clock:()=>now,signReceipt:b=>sign(null,b,root.privateKey).toString("base64")};
+    const policy=(version,k,keyId,kind)=>({version,issuers:[{keyId,actor:"admin",publicKeyPem:pem(k),kinds:[kind],clients:["client"],permitScopes:["scope-a"]}]});
+    const A=policy("policy-1",aKey,"a","REVOKE_KEY"),B=policy("policy-2",bKey,"b","REVOKE_PERMIT");
+    const da=snapshotAdminPolicy(A).digest,dbb=snapshotAdminPolicy(B).digest;
+    const trust={...identity,initialPolicyDigest:da,governancePublicKeyPem:pem(gov)};
+    provisionSQLiteRootAdmission(db,{...identity,seeds:[permit],permits:[permit],clients:[{clientId:"client",clientKeyId:"old",publicKeyPem:pem(client),scopes:["scope-a"]}]},3);
+    const snap=()=>canonicalRootV3Commitments(db,identity.rootId,identity.rootKeyId);
+    provisionTransitionAnchor(adb,db,trust,A);
+    const anchor=new SQLiteTransitionAnchor(adb,trust);
+    const open=p=>openTransitionAdminRootEpoch(db,cfg,anchor,p);
+    const command=(s,p,issuer,k,kind,payload,rev)=>{
+      const f=[PINNED_ADMIN_COMMAND_DOMAIN,identity.rootId,identity.rootKeyId,3,s.context.epoch,s.context.operationId,issuer,p.version,"admin","approved",(rev+1).toString(16).padStart(64,"0"),rev,1000,61000,kind,payload,snapshotAdminPolicy(p).digest];
+      return JSON.stringify([f,signature(k,f)]);
+    };
+    assert.throws(()=>openPinnedAdminRootEpoch(db,cfg,anchor,A),/ANCHOR_POLICY_MODE/);
+    const first=open(A);
+    assert.equal(first.executeAdmin(command(first,A,"a",aKey,"REVOKE_KEY",["client","old"],0)),1);
+    const before=first.seal(),rootBefore=snap(),operation="c".repeat(64);
+    const f=policyTransitionFields(before,dbb,operation,1000,61000);
+    const wire=k=>JSON.stringify([f,signature(k,f)]);
+    assert.throws(()=>anchor.transition(db,B,wire(aKey),()=>now),/GOVERNANCE_SIGNATURE_INVALID/);
+    assert.deepEqual(anchor.read(),before);
+    assert.throws(()=>anchor.transition(db,B,wire(gov),()=>61000),/TRANSITION_EXPIRED/);
+    assert.deepEqual(anchor.read(),before);
+    const after=anchor.transition(db,B,wire(gov),()=>now);
+    assert.equal(after.generation,1);
+    assert.equal(after.epoch,before.epoch+1);
+    assert.equal(after.policyDigest,dbb);
+    assert.notEqual(after.transitionHead,before.transitionHead);
+    assert.deepEqual(snap(),rootBefore);
+    assert.equal(anchor.historyPolicy()(before.epoch).digest,da);
+    assert.equal(anchor.historyPolicy()(after.epoch),undefined);
+    assert.throws(()=>anchor.transition(db,B,wire(gov),()=>now),/TRANSITION_REPLAY/);
+    assert.throws(()=>open(A),/ANCHOR_POLICY_MISMATCH/);
+    const second=open(B);
+    const oldProof=policyTransitionFields(after,da,"d".repeat(64),1000,61000);
+    assert.throws(()=>anchor.transition(db,A,JSON.stringify([oldProof,signature(gov,oldProof)]),()=>now),/ANCHOR_UNCERTAIN/);
+    assert.equal(second.executeAdmin(command(second,B,"b",bKey,"REVOKE_PERMIT",["scope-a",1,permit.policySha256],1)),2);
+    const final=second.seal();
+    assert.equal(final.adminCount,2);
+    assert.equal(anchor.historyPolicy()(final.epoch).digest,dbb);
+    assert.equal(open(B).seal().adminCount,2);
+    console.log("Day 133 policy transition: independent governance, expiry, atomic pin, root unchanged, replay, old mode and historical policy intervals passed.");
+  }finally{db.close();adb.close();}
 }

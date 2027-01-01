@@ -388,7 +388,7 @@ function checkPolicyTransition(persistent=false){
     if(persistent){
       const sealed=anchor.read(),beforeSecond=snap();
       now=2000;
-      const nextFields=policyTransitionFields(sealed,da,"e".repeat(64),500,61000);
+      const nextFields=policyTransitionFields(sealed,da,"e".repeat(64),500,60500);
       const nextWire=JSON.stringify([nextFields,signature(gov,nextFields)]);
       assert.throws(()=>anchor.transition(db,A,nextWire,()=>999),/TRANSITION_CLOCK_ROLLBACK/);
       assert.deepEqual(anchor.read(),sealed);

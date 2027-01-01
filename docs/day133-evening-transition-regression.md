@@ -12,7 +12,7 @@ npm run test:day117-crash
 npm run test:runtime-integration
 npm run baseline && npm run baseline:gate
 ```
-Test code commit cff27cebac9da3f8ed3bce9262557682e3a429c3. Noon CI was completed/success; evening CI must be verified for the evening SHA. No power-loss or remote custody claim.
+Test code commit 516bbc1620a87b03946019bfb4e4661ff90bf5b3. The first evening integration run failed because a test certificate exceeded the 60-second maximum window (60,500 ms); corrected expiry to 60,500 for a 500 ms issue time. Noon CI was completed/success; evening CI must be verified for the evening SHA. No power-loss or remote custody claim.
 
 ## Week 19 checkpoint (Day 127–133)
 127 sealed startup and root commitments; 128 persistent time floor, bounded nonce retention; 129 independent OPEN/SEALED anchor and CAS; 130 client key rotation and permit revocation; 131 signed admin commands, ACL revision and replay defense; 132 canonical policy content pin; 133 governance-approved transitions, journal and historical epoch ownership. Existing Stateful Agent root Runtime and Day 117 regression matrix continue to evolve.

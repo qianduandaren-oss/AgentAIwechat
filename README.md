@@ -1647,3 +1647,6 @@ The existing Day 99 composite regression supplies the Day 107 fixture inputs onl
 
 ### Day 132 — pinned administrator policy and substitution regression (synthetic NO_GO)
 [Design](docs/day132-morning-admin-policy-content-binding.md) and [regression](docs/day132-evening-policy-substitution-regression.md). Canonical SPKI-based policy digest, persistent independent pin, v2 signed command, immutable snapshot, persisted substitution and compatibility tests in the existing Day 117 matrix. Verify CI at code SHA d30674f. No policy migration, remote anchor custody, production fencing or historical signature replay.
+
+### Day 133 / Week 19 — governance-authorized policy transition (synthetic NO_GO)
+[Design](docs/day133-morning-authorized-policy-transition.md) and [persistent regression / Week 19 checkpoint](docs/day133-evening-transition-regression.md). Independent governance signature, anchor-local certificate/pin transaction, historical epoch ownership, A→B→A generations, fault/reopen and tamper regression in the existing Day 117 matrix. Verify evening CI at code SHA cff27ce. No old-anchor migration, remote custody, historical management signature replay, production fencing or OPEN reconciliation.

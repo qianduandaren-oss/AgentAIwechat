@@ -23,7 +23,7 @@ export type AdminPolicy=Readonly<{version:string;issuers:readonly Readonly<{
 }>[]}>;
 const bytes=(value:unknown)=>new TextEncoder().encode(JSON.stringify(value));
 const strings=(v:unknown):v is string[]=>Array.isArray(v)&&v.length<=100&&v.every(id)&&new Set(v).size===v.length;
-export function createAdminCommandGate(db:DatabaseSync,cfg:Identity,policy:AdminPolicy,policyDigest?:string){
+export function createAdminCommandGate(db:DatabaseSync,cfg:Identity,policy:AdminPolicy,policyDigest?:string,historyPolicyAt?:(epoch:number)=>Readonly<{version:string;digest:string}>|undefined){
   const commandDomain=policyDigest===undefined?ADMIN_COMMAND_DOMAIN:PINNED_ADMIN_COMMAND_DOMAIN;
   if(policyDigest!==undefined&&!hash(policyDigest))throw Error("ADMIN_POLICY_INVALID");
   const policyVersion=policy.version;
@@ -41,9 +41,14 @@ export function createAdminCommandGate(db:DatabaseSync,cfg:Identity,policy:Admin
   // The independently sealed digest protects the rows; historical signature replay is deferred.
   for(const row of db.prepare("SELECT detail FROM root_admin_audit").all()){
     const detail=JSON.parse((row as {detail:string}).detail);
+    const fields=Array.isArray(detail?.[2])?detail[2][0]:undefined;
+    const historical=historyPolicyAt&&Array.isArray(fields)&&safe(fields[4])?historyPolicyAt(fields[4]):undefined;
+    const expectedVersion=historyPolicyAt?historical?.version:policyVersion;
+    const expectedDigest=historyPolicyAt?historical?.digest:policyDigest;
     if(!Array.isArray(detail)||detail.length!==3||detail[0]!==commandDomain||
-      !Array.isArray(detail[2])||detail[2][0]?.[7]!==policyVersion||
-      (policyDigest!==undefined&&(detail[2][0]?.[0]!==commandDomain||detail[2][0]?.[16]!==policyDigest)))
+      !Array.isArray(fields)||fields[7]!==expectedVersion||
+      (historyPolicyAt&&!historical)||
+      (policyDigest!==undefined&&(fields.length!==17||fields[0]!==commandDomain||fields[16]!==expectedDigest)))
       throw Error("ADMIN_UNSIGNED_HISTORY");
   }
   const rootId=cfg.rootId,rootKeyId=cfg.rootKeyId,clock=cfg.clock;

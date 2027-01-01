@@ -12,7 +12,7 @@ import {snapshotAdminPolicy} from "./root-admin-policy.js";
 type Commitment=Readonly<{auditCount:number;auditHead:string;stateDigest:string;adminCount?:number;adminHead?:string}>;
 type Identity=Readonly<{rootId:string;rootKeyId:string}>;
 export type EpochAnchor=Readonly<Identity & Commitment & {
-  schemaVersion:2|3;epoch:number;phase:"SEALED"|"OPEN";operationId:string|null;policyDigest?:string
+  schemaVersion:2|3;epoch:number;phase:"SEALED"|"OPEN";operationId:string|null;policyDigest?:string;transitionHead?:string;generation?:number;transitionTimeFloor?:number
 }>;
 const safe=(v:unknown):v is number=>typeof v==="number"&&Number.isSafeInteger(v)&&v>=0;
 const hash=(v:unknown):v is string=>typeof v==="string"&&/^[a-f0-9]{64}$/.test(v);
@@ -32,7 +32,7 @@ function decode(raw:string):EpochAnchor {
   if(encode(a)!==raw)throw Error("ANCHOR_INVALID");
   return a;
 }
-const equal=(a:EpochAnchor,b:EpochAnchor)=>encode(a)===encode(b);
+const equal=(a:EpochAnchor,b:EpochAnchor)=>encode(a)===encode(b)&&a.transitionHead===b.transitionHead&&a.generation===b.generation&&a.transitionTimeFloor===b.transitionTimeFloor;
 const matches=(a:Commitment,b:Commitment)=>a.auditCount===b.auditCount&&a.auditHead===b.auditHead&&a.stateDigest===b.stateDigest&&a.adminCount===b.adminCount&&a.adminHead===b.adminHead;
 
 /** Explicit, one-time trusted provisioning. Never invoke on restore or an unknown candidate. */
@@ -83,21 +83,24 @@ export class SQLiteEpochAnchor {
   }
 }
 
-type RootConfig=Parameters<typeof openSQLiteRootAdmission>[1];
+export type RootConfig=Parameters<typeof openSQLiteRootAdmission>[1];
 /** Offline epoch lab: exclusive ownership of root AND anchor is a precondition.
  * Direct legacy handler, raw DB access and untrusted callbacks must not escape the operator.
  * No automatic retry after uncertain writes. No asynchronous work is accepted here.
  */
-function openEpoch(db:DatabaseSync,config:RootConfig,anchor:SQLiteEpochAnchor,version:2|3,policy?:AdminPolicy,pinned=false){
+type EpochStore=Pick<SQLiteEpochAnchor,"read"|"begin"|"seal">;
+export type TransitionEpochStore=EpochStore & {historyPolicy(): (epoch:number)=>Readonly<{version:string;digest:string}>|undefined};
+function openEpoch(db:DatabaseSync,config:RootConfig,anchor:EpochStore,version:2|3,policy?:AdminPolicy,pinned=false,transition?:TransitionEpochStore){
   const prior=anchor.read();
   if(prior.phase!=="SEALED")throw Error("ANCHOR_UNCERTAIN");
+  if((prior.transitionHead!==undefined)!==Boolean(transition))throw Error("ANCHOR_POLICY_MODE");
   if(prior.schemaVersion!==version||prior.rootId!==config.rootId||prior.rootKeyId!==config.rootKeyId)throw Error("ANCHOR_IDENTITY");
   const commitments=()=>version===3?canonicalRootV3Commitments(db,config.rootId,config.rootKeyId,prior.auditCount,prior.adminCount!):canonicalRootAuditCommitments(db,config.rootId,config.rootKeyId,prior.auditCount);
   if(!matches(prior,commitments()))throw Error("ANCHOR_STATE_MISMATCH");
   if(pinned!==(prior.policyDigest!==undefined))throw Error("ANCHOR_POLICY_MODE");
   const snapshot=pinned&&policy?snapshotAdminPolicy(policy):undefined;
   if(pinned&&(!snapshot||snapshot.digest!==prior.policyDigest))throw Error("ANCHOR_POLICY_MISMATCH");
-  const gate=policy?createAdminCommandGate(db,config,snapshot?.policy??policy,snapshot?.digest):undefined;
+  const gate=policy?createAdminCommandGate(db,config,snapshot?.policy??policy,snapshot?.digest,transition?.historyPolicy()):undefined;
   const opened=anchor.begin(prior); // no local mutation before durable OPEN
   const context:AdminContext=Object.freeze({rootId:config.rootId,rootKeyId:config.rootKeyId,schemaVersion:3,epoch:opened.epoch,operationId:opened.operationId!,...(snapshot?{policyDigest:snapshot.digest}:{})});
   const handler=openSQLiteRootAdmission(db,config,version);
@@ -143,4 +146,10 @@ export function openSignedAdminRootEpoch(db:DatabaseSync,config:RootConfig,ancho
 export function openPinnedAdminRootEpoch(db:DatabaseSync,config:RootConfig,anchor:SQLiteEpochAnchor,policy:AdminPolicy){
   if(!policy)throw Error("ADMIN_POLICY_REQUIRED");
   return openEpoch(db,config,anchor,3,policy,true).signed;
+}
+
+/** Explicit transition-only facade, using the verified historical policy interval resolver. */
+export function openTransitionAdminRootEpoch(db:DatabaseSync,config:RootConfig,anchor:TransitionEpochStore,policy:AdminPolicy){
+  if(!policy)throw Error("ADMIN_POLICY_REQUIRED");
+  return openEpoch(db,config,anchor,3,policy,true,anchor).signed;
 }

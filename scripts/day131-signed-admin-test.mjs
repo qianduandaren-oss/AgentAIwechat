@@ -100,6 +100,7 @@ export function checkSignedAdmin(){
   checkPinnedPolicy();
   checkPersistentPinnedPolicy();
   checkPolicyTransition();
+  checkPolicyTransition(true);
   console.log("Day 131 signed admin: all four actions, audit evidence, time floor, tamper, scope, epoch, expiry, actor, stale revision, rollback passed.");
 }
 
@@ -318,8 +319,10 @@ function checkPersistentPinnedPolicy(){
   console.log("Day 132 persistent policy: six substitutions, five invalid policies, canonical equivalence, both mode boundaries, three command failures and v1 compatibility passed.");
 }
 
-function checkPolicyTransition(){
-  const db=new DatabaseSync(":memory:"),adb=new DatabaseSync(":memory:");
+function checkPolicyTransition(persistent=false){
+  const dir=persistent?mkdtempSync(join(tmpdir(),"day133-transition-")):undefined;
+  const rootFile=dir?join(dir,"root.sqlite"):":memory:",anchorFile=dir?join(dir,"anchor.sqlite"):":memory:";
+  let db=new DatabaseSync(rootFile),adb=new DatabaseSync(anchorFile);
   try{
     const root=generateKeyPairSync("ed25519"),client=generateKeyPairSync("ed25519"),aKey=generateKeyPairSync("ed25519"),bKey=generateKeyPairSync("ed25519"),gov=generateKeyPairSync("ed25519");
     const identity={rootId:"transition-root",rootKeyId:"root-key"};
@@ -333,7 +336,9 @@ function checkPolicyTransition(){
     provisionSQLiteRootAdmission(db,{...identity,seeds:[permit],permits:[permit],clients:[{clientId:"client",clientKeyId:"old",publicKeyPem:pem(client),scopes:["scope-a"]}]},3);
     const snap=()=>canonicalRootV3Commitments(db,identity.rootId,identity.rootKeyId);
     provisionTransitionAnchor(adb,db,trust,A);
-    const anchor=new SQLiteTransitionAnchor(adb,trust);
+    let anchor=new SQLiteTransitionAnchor(adb,trust);
+    const reopen=()=>{db.close();adb.close();db=new DatabaseSync(rootFile);adb=new DatabaseSync(anchorFile);anchor=new SQLiteTransitionAnchor(adb,trust);};
+    const count=()=>Number(adb.prepare("SELECT COUNT(*) AS n FROM root_policy_transition").get().n);
     const open=p=>openTransitionAdminRootEpoch(db,cfg,anchor,p);
     const command=(s,p,issuer,k,kind,payload,rev)=>{
       const f=[PINNED_ADMIN_COMMAND_DOMAIN,identity.rootId,identity.rootKeyId,3,s.context.epoch,s.context.operationId,issuer,p.version,"admin","approved",(rev+1).toString(16).padStart(64,"0"),rev,1000,61000,kind,payload,snapshotAdminPolicy(p).digest];
@@ -349,7 +354,20 @@ function checkPolicyTransition(){
     assert.deepEqual(anchor.read(),before);
     assert.throws(()=>anchor.transition(db,B,wire(gov),()=>61000),/TRANSITION_EXPIRED/);
     assert.deepEqual(anchor.read(),before);
+    if(persistent){
+      adb.exec("CREATE TRIGGER day133_fault BEFORE UPDATE OF record ON root_policy_epoch BEGIN SELECT RAISE(ABORT,'fixture transition fault'); END");
+      assert.throws(()=>anchor.transition(db,B,wire(gov),()=>now),/fixture transition fault/);
+      assert.equal(count(),0);
+      assert.deepEqual(anchor.read(),before);
+      assert.deepEqual(snap(),rootBefore);
+      adb.exec("DROP TRIGGER day133_fault");
+      reopen();
+      assert.equal(count(),0);
+      assert.deepEqual(anchor.read(),before);
+      assert.deepEqual(snap(),rootBefore);
+    }
     const after=anchor.transition(db,B,wire(gov),()=>now);
+    if(persistent){reopen();assert.deepEqual(anchor.read(),after);assert.equal(count(),1);}
     assert.equal(after.generation,1);
     assert.equal(after.epoch,before.epoch+1);
     assert.equal(after.policyDigest,dbb);
@@ -367,6 +385,44 @@ function checkPolicyTransition(){
     assert.equal(final.adminCount,2);
     assert.equal(anchor.historyPolicy()(final.epoch).digest,dbb);
     assert.equal(open(B).seal().adminCount,2);
+    if(persistent){
+      const sealed=anchor.read(),beforeSecond=snap();
+      now=2000;
+      const nextFields=policyTransitionFields(sealed,da,"e".repeat(64),500,61000);
+      const nextWire=JSON.stringify([nextFields,signature(gov,nextFields)]);
+      assert.throws(()=>anchor.transition(db,A,nextWire,()=>999),/TRANSITION_CLOCK_ROLLBACK/);
+      assert.deepEqual(anchor.read(),sealed);
+      const back=anchor.transition(db,A,nextWire,()=>now);
+      reopen();
+      assert.deepEqual(anchor.read(),back);
+      assert.deepEqual(snap(),beforeSecond);
+      assert.equal(count(),2);
+      assert.equal(back.generation,2);
+      const history=anchor.historyPolicy();
+      assert.equal(history(before.epoch).digest,da);
+      assert.equal(history(after.epoch),undefined);
+      assert.equal(history(final.epoch).digest,dbb);
+      assert.equal(history(back.epoch),undefined);
+      assert.throws(()=>anchor.transition(db,A,nextWire,()=>now),/TRANSITION_REPLAY/);
+      assert.throws(()=>open(B),/ANCHOR_POLICY_MISMATCH/);
+      const current=open(A);
+      assert.equal(anchor.historyPolicy()(current.context.epoch).digest,da);
+      const last=current.seal();
+      reopen();
+      assert.deepEqual(anchor.read(),last);
+      assert.equal(last.adminCount,2);
+      const saved=adb.prepare("SELECT certificate FROM root_policy_transition WHERE generation=1").get().certificate;
+      const e=JSON.parse(saved);
+      e[1]=(e[1][0]==="A"?"B":"A")+e[1].slice(1);
+      adb.prepare("UPDATE root_policy_transition SET certificate=? WHERE generation=1").run(JSON.stringify(e));
+      reopen();
+      assert.throws(()=>anchor.read(),/GOVERNANCE_SIGNATURE_INVALID/);
+      assert.throws(()=>open(A),/GOVERNANCE_SIGNATURE_INVALID/);
+      assert.deepEqual(snap(),beforeSecond);
+      adb.prepare("UPDATE root_policy_transition SET certificate=? WHERE generation=1").run(saved);
+      assert.deepEqual(anchor.read(),last);
+      console.log("Day 133 persistent transition: rollback, reopen, two generations, interval gaps, clock rollback, replay and tampered certificate passed.");
+    }
     console.log("Day 133 policy transition: independent governance, expiry, atomic pin, root unchanged, replay, old mode and historical policy intervals passed.");
-  }finally{db.close();adb.close();}
+  }finally{try{db.close();adb.close();}finally{if(dir)rmSync(dir,{recursive:true,force:true});}}
 }

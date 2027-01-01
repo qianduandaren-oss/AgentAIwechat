@@ -2,7 +2,7 @@
  * No migration of an old anchor, no recovery from OPEN, no distributed fencing.
  */
 import type {DatabaseSync} from "node:sqlite";
-import {createHash,createPublicKey,randomBytes,verify} from "node:crypto";
+import {createHash,randomBytes,verify} from "node:crypto";
 import type {EpochAnchor,TransitionEpochStore} from "./root-audit-anchor.js";
 import type {AdminPolicy} from "./root-admin-command.js";
 import {snapshotAdminPolicy} from "./root-admin-policy.js";
@@ -79,7 +79,7 @@ function certificate(wire:string,t:TransitionTrust){
   if(f[0]!==TRANSITION_DOMAIN||f[1]!==t.rootId||f[2]!==t.rootKeyId||f[3]!==FORMAT||
     ![f[4],f[5],f[6],f[9],f[11],f[16],f[17]].every(safe)||!safe(f[4]+1)||!safe(f[5]+1)||f[6]!==f[5]+1||f[9]>10000||f[11]>10000||
     ![f[7],f[8],f[10],f[12],f[13],f[14],f[15]].every(hash)||f[7]===f[8]||f[17]<=f[16]||f[17]-f[16]>60000)throw Error("TRANSITION_COMMAND_INVALID");
-  if(!verify(null,bytes(f),createPublicKey(t.governancePublicKeyPem),Uint8Array.from(atob(signature),c=>c.charCodeAt(0))))throw Error("GOVERNANCE_SIGNATURE_INVALID");
+  if(!verify(null,bytes(f),t.governancePublicKeyPem,Uint8Array.from(atob(signature),c=>c.charCodeAt(0))))throw Error("GOVERNANCE_SIGNATURE_INVALID");
   return f;
 }
 export class SQLiteTransitionAnchor implements TransitionEpochStore{

@@ -6,7 +6,7 @@ import { DatabaseSync } from "node:sqlite";
 import { randomBytes } from "node:crypto";
 import { canonicalRootAuditCommitments, canonicalRootV3Commitments } from "./root-recovery-startup.js";
 import { openSQLiteRootAdmission } from "./root-ingress.js";
-import {createAdminCommandGate,type AdminPolicy,type AdminContext} from "./root-admin-command.js";
+import {createAdminCommandGate,type AdminPolicy,type AdminContext,type HistoricalPolicyAt} from "./root-admin-command.js";
 import {snapshotAdminPolicy} from "./root-admin-policy.js";
 
 type Commitment=Readonly<{auditCount:number;auditHead:string;stateDigest:string;adminCount?:number;adminHead?:string}>;
@@ -89,7 +89,7 @@ export type RootConfig=Parameters<typeof openSQLiteRootAdmission>[1];
  * No automatic retry after uncertain writes. No asynchronous work is accepted here.
  */
 type EpochStore=Pick<SQLiteEpochAnchor,"read"|"begin"|"seal">;
-export type TransitionEpochStore=EpochStore & {historyPolicy(): (epoch:number)=>Readonly<{version:string;digest:string}>|undefined};
+export type TransitionEpochStore=EpochStore & {historyPolicy(): (epoch:number)=>Readonly<{version:string;digest:string}>|undefined;historySnapshot():HistoricalPolicyAt};
 function openEpoch(db:DatabaseSync,config:RootConfig,anchor:EpochStore,version:2|3,policy?:AdminPolicy,pinned=false,transition?:TransitionEpochStore){
   const prior=anchor.read();
   if(prior.phase!=="SEALED")throw Error("ANCHOR_UNCERTAIN");
@@ -100,7 +100,7 @@ function openEpoch(db:DatabaseSync,config:RootConfig,anchor:EpochStore,version:2
   if(pinned!==(prior.policyDigest!==undefined))throw Error("ANCHOR_POLICY_MODE");
   const snapshot=pinned&&policy?snapshotAdminPolicy(policy):undefined;
   if(pinned&&(!snapshot||snapshot.digest!==prior.policyDigest))throw Error("ANCHOR_POLICY_MISMATCH");
-  const gate=policy?createAdminCommandGate(db,config,snapshot?.policy??policy,snapshot?.digest,transition?.historyPolicy()):undefined;
+  const gate=policy?createAdminCommandGate(db,config,snapshot?.policy??policy,snapshot?.digest,transition?.historySnapshot(),prior.epoch):undefined;
   const opened=anchor.begin(prior); // no local mutation before durable OPEN
   const context:AdminContext=Object.freeze({rootId:config.rootId,rootKeyId:config.rootKeyId,schemaVersion:3,epoch:opened.epoch,operationId:opened.operationId!,...(snapshot?{policyDigest:snapshot.digest}:{})});
   const handler=openSQLiteRootAdmission(db,config,version);

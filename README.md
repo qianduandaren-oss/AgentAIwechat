@@ -1650,3 +1650,6 @@ The existing Day 99 composite regression supplies the Day 107 fixture inputs onl
 
 ### Day 133 / Week 19 — governance-authorized policy transition (synthetic NO_GO)
 [Design](docs/day133-morning-authorized-policy-transition.md) and [persistent regression / Week 19 checkpoint](docs/day133-evening-transition-regression.md). Independent governance signature, anchor-local certificate/pin transaction, historical epoch ownership, A→B→A generations, fault/reopen and tamper regression in the existing Day 117 matrix. Verify evening CI at code SHA 516bbc1. No old-anchor migration, remote custody, historical management signature replay, production fencing or OPEN reconciliation.
+
+### Day 134 / Week 20 — historical administrator signature verification (synthetic NO_GO)
+[Design](docs/day134-morning-historical-admin-signature-verification.md) and [persistent regression](docs/day134-evening-historical-signature-regression.md). Pinned v2 and transition modes verify historical Ed25519 signatures, policy epochs, static scopes, audit rows and STAGE proof before OPEN. Persistent wrong-key, migration-only epoch, row mismatch and future-epoch startup tests; expiry positive controls. Check CI at code SHA 33ac4f7. No historical execution-time proof, semantic replay, remote custody, production fencing or OPEN reconciliation.

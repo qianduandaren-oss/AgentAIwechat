@@ -114,11 +114,15 @@ export class SQLiteTransitionAnchor implements TransitionEpochStore{
     return {a,intervals,seen};
   }
   read(){return this.journal().a;}
-  historyPolicy(){
+  historySnapshot(){
     const {intervals}=this.journal();
+    return (epoch:number)=>intervals.find(i=>safe(epoch)&&epoch>i.after&&epoch<=i.through)?.snapshot;
+  }
+  historyPolicy(){
+    const resolve=this.historySnapshot();
     return (epoch:number)=>{
-      const i=intervals.find(i=>safe(epoch)&&epoch>i.after&&epoch<=i.through);
-      return i?{version:i.snapshot.policy.version,digest:i.snapshot.digest}:undefined;
+      const s=resolve(epoch);
+      return s?{version:s.policy.version,digest:s.digest}:undefined;
     };
   }
   private write(expected:EpochAnchor,next:EpochAnchor){

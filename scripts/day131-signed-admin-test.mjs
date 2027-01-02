@@ -10,7 +10,7 @@ import {stageKeyFields} from "../dist/runtime/root-key-lifecycle.js";
 import {canonicalRootV3Commitments} from "../dist/runtime/root-recovery-startup.js";
 import {provisionEpochAnchor,SQLiteEpochAnchor,openSignedAdminRootEpoch,openPinnedAdminRootEpoch,openAnchoredRootEpoch,openTransitionAdminRootEpoch} from "../dist/runtime/root-audit-anchor.js";
 import {snapshotAdminPolicy} from "../dist/runtime/root-admin-policy.js";
-import {ADMIN_COMMAND_DOMAIN,PINNED_ADMIN_COMMAND_DOMAIN} from "../dist/runtime/root-admin-command.js";
+import {ADMIN_COMMAND_DOMAIN,PINNED_ADMIN_COMMAND_DOMAIN,verifyHistoricalAdminEvidence} from "../dist/runtime/root-admin-command.js";
 import {provisionTransitionAnchor,SQLiteTransitionAnchor,policyTransitionFields} from "../dist/runtime/root-policy-transition.js";
 const pem=k=>k.publicKey.export({type:"spki",format:"pem"});
 const signature=(key,fields)=>sign(null,Buffer.from(JSON.stringify(fields)),key.privateKey).toString("base64");
@@ -101,6 +101,7 @@ export function checkSignedAdmin(){
   checkPersistentPinnedPolicy();
   checkPolicyTransition();
   checkPolicyTransition(true);
+  checkHistoricalAdminEvidence();
   console.log("Day 131 signed admin: all four actions, audit evidence, time floor, tamper, scope, epoch, expiry, actor, stale revision, rollback passed.");
 }
 
@@ -330,7 +331,7 @@ function checkPolicyTransition(persistent=false){
     let now=1000;
     const cfg={...identity,clock:()=>now,signReceipt:b=>sign(null,b,root.privateKey).toString("base64")};
     const policy=(version,k,keyId,kind)=>({version,issuers:[{keyId,actor:"admin",publicKeyPem:pem(k),kinds:[kind],clients:["client"],permitScopes:["scope-a"]}]});
-    const A=policy("policy-1",aKey,"a","REVOKE_KEY"),B=policy("policy-2",bKey,"b","REVOKE_PERMIT");
+    const A=policy("policy-1",aKey,"a","REVOKE_KEY"),B=policy("policy-2",bKey,"a","REVOKE_PERMIT");
     const da=snapshotAdminPolicy(A).digest,dbb=snapshotAdminPolicy(B).digest;
     const trust={...identity,initialPolicyDigest:da,governancePublicKeyPem:pem(gov)};
     provisionSQLiteRootAdmission(db,{...identity,seeds:[permit],permits:[permit],clients:[{clientId:"client",clientKeyId:"old",publicKeyPem:pem(client),scopes:["scope-a"]}]},3);
@@ -380,10 +381,13 @@ function checkPolicyTransition(persistent=false){
     const second=open(B);
     const oldProof=policyTransitionFields(after,da,"d".repeat(64),1000,61000);
     assert.throws(()=>anchor.transition(db,A,JSON.stringify([oldProof,signature(gov,oldProof)]),()=>now),/ANCHOR_UNCERTAIN/);
-    assert.equal(second.executeAdmin(command(second,B,"b",bKey,"REVOKE_PERMIT",["scope-a",1,permit.policySha256],1)),2);
+    assert.equal(second.executeAdmin(command(second,B,"a",bKey,"REVOKE_PERMIT",["scope-a",1,permit.policySha256],1)),2);
     const final=second.seal();
     assert.equal(final.adminCount,2);
     assert.equal(anchor.historyPolicy()(final.epoch).digest,dbb);
+    assert.equal(anchor.historySnapshot()(before.epoch).policy.issuers[0].publicKeyPem,pem(aKey));
+    assert.equal(anchor.historySnapshot()(final.epoch).policy.issuers[0].publicKeyPem,pem(bKey));
+    assert.equal(anchor.historySnapshot()(after.epoch),undefined);
     assert.equal(open(B).seal().adminCount,2);
     if(persistent){
       const sealed=anchor.read(),beforeSecond=snap();
@@ -425,4 +429,36 @@ function checkPolicyTransition(persistent=false){
     }
     console.log("Day 133 policy transition: independent governance, expiry, atomic pin, root unchanged, replay, old mode and historical policy intervals passed.");
   }finally{try{db.close();adb.close();}finally{if(dir)rmSync(dir,{recursive:true,force:true});}}
+}
+
+/** Day 134 noon: real Ed25519, pinned history, pure negative evidence checks. */
+function checkHistoricalAdminEvidence(){
+  const x=fixture(false,true);
+  try{
+    const session=x.open();
+    const key={clientId:"client",keyId:"next",pem:pem(x.next),scopes:["scope-a"]};
+    const proof=signature(x.next,stageKeyFields(x.identity,key,x.approval(0)));
+    assert.equal(session.executeAdmin(x.wire(x.fields(session,"STAGE",["client","next",key.pem,key.scopes,proof],0))),1);
+    assert.equal(session.executeAdmin(x.wire(x.fields(session,"CUTOVER",["client","old","next"],1))),2);
+    assert.equal(session.executeAdmin(x.wire(x.fields(session,"REVOKE_PERMIT",["scope-a",1,x.pin.policySha256],2))),3);
+    assert.equal(session.executeAdmin(x.wire(x.fields(session,"REVOKE_KEY",["client","next"],3))),4);
+    const sealed=session.seal(),before=x.snap();
+    const snapshot=snapshotAdminPolicy(x.policy),resolve=()=>snapshot;
+    const rows=x.db.prepare("SELECT * FROM root_admin_audit ORDER BY seq").all();
+    for(const row of rows)verifyHistoricalAdminEvidence(row,x.identity,resolve,sealed.epoch);
+    const row=rows[0];
+    const edited=(change)=>{const d=JSON.parse(row.detail);change(d);return {...row,detail:JSON.stringify(d)};};
+    const check=(r,lookup=resolve,maxEpoch=sealed.epoch)=>verifyHistoricalAdminEvidence(r,x.identity,lookup,maxEpoch);
+    assert.throws(()=>check(edited(d=>{d[2][1]=(d[2][1][0]==="A"?"B":"A")+d[2][1].slice(1);})),/ADMIN_HISTORY_SIGNATURE_INVALID/);
+    assert.throws(()=>check({...row,approval:"other"}),/ADMIN_HISTORY_ROW_MISMATCH/);
+    assert.throws(()=>check(edited(d=>{d[1][3]="[]";})),/ADMIN_HISTORY_ROW_MISMATCH/);
+    assert.throws(()=>check(row,()=>undefined),/ADMIN_HISTORY_POLICY_MISMATCH/);
+    assert.throws(()=>check(row,resolve,0),/ADMIN_HISTORY_INVALID/);
+    assert.throws(()=>check(edited(d=>{d[2][0][15][4]=signature(x.issuer,["not-the-stage-proof"]);d[2][1]=signature(x.issuer,d[2][0]);})),/ADMIN_HISTORY_POP_INVALID/);
+    assert.deepEqual(x.snap(),before);
+    x.setNow(100000); // historical signatures remain valid after the live window expires
+    assert.equal(x.open().seal().adminCount,4);
+    assert.deepEqual(x.snap(),before);
+    console.log("Day 134 historical evidence: all four kinds, expired history, invalid signature, wrong row, policy interval and STAGE proof passed.");
+  }finally{x.close();}
 }

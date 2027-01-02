@@ -102,6 +102,7 @@ export function checkSignedAdmin(){
   checkPolicyTransition();
   checkPolicyTransition(true);
   checkHistoricalAdminEvidence();
+  checkPersistentHistoricalEvidence();
   console.log("Day 131 signed admin: all four actions, audit evidence, time floor, tamper, scope, epoch, expiry, actor, stale revision, rollback passed.");
 }
 
@@ -390,6 +391,44 @@ function checkPolicyTransition(persistent=false){
     assert.equal(anchor.historySnapshot()(after.epoch),undefined);
     assert.equal(open(B).seal().adminCount,2);
     if(persistent){
+      // Disposable fixture files only: isolate the inner startup evidence gate.
+      const originalDetail=db.prepare("SELECT detail FROM root_admin_audit WHERE seq=2").get().detail;
+      const originalState=snap();
+      reopen();
+      now=100000;
+      assert.equal(open(B).seal().adminCount,2);
+      now=1000;
+      const validRecord=adb.prepare("SELECT record FROM root_policy_epoch WHERE singleton=1").get().record;
+      const validAnchor=anchor.read();
+      for(const [mode,error] of [
+        ["wrong-historical-key",/ADMIN_HISTORY_SIGNATURE_INVALID/],
+        ["migration-epoch",/ADMIN_HISTORY_POLICY_MISMATCH/]
+      ]){
+        const d=JSON.parse(originalDetail),f=d[2][0];
+        if(mode==="migration-epoch")f[4]=after.epoch;
+        d[2][1]=signature(mode==="wrong-historical-key"?aKey:bKey,f);
+        db.prepare("UPDATE root_admin_audit SET detail=? WHERE seq=2").run(JSON.stringify(d));
+        const changed=snap();
+        assert.notEqual(changed.adminHead,originalState.adminHead);
+        assert.throws(()=>open(B),/ANCHOR_STATE_MISMATCH/,mode);
+        const rec=JSON.parse(validRecord);
+        rec[7]=changed.auditCount;rec[8]=changed.auditHead;
+        rec[9]=changed.adminCount;rec[10]=changed.adminHead;rec[11]=changed.stateDigest;
+        adb.prepare("UPDATE root_policy_epoch SET record=? WHERE singleton=1").run(JSON.stringify(rec));
+        reopen();
+        const rejected=anchor.read();
+        assert.equal(rejected.phase,"SEALED");
+        assert.equal(rejected.stateDigest,snap().stateDigest);
+        assert.throws(()=>open(B),error,mode);
+        assert.deepEqual(anchor.read(),rejected,mode);
+        assert.deepEqual(snap(),changed,mode);
+        db.prepare("UPDATE root_admin_audit SET detail=? WHERE seq=2").run(originalDetail);
+        adb.prepare("UPDATE root_policy_epoch SET record=? WHERE singleton=1").run(validRecord);
+        reopen();
+        assert.deepEqual(anchor.read(),validAnchor);
+        assert.deepEqual(snap(),originalState);
+      }
+      console.log("Day 134 transition historical evidence: expired two-key history, wrong historical key, migration-only epoch and sealed rejection passed.");
       const sealed=anchor.read(),beforeSecond=snap();
       now=2000;
       const nextFields=policyTransitionFields(sealed,da,"e".repeat(64),500,60500);
@@ -461,4 +500,55 @@ function checkHistoricalAdminEvidence(){
     assert.deepEqual(x.snap(),before);
     console.log("Day 134 historical evidence: all four kinds, expired history, invalid signature, wrong row, policy interval and STAGE proof passed.");
   }finally{x.close();}
+}
+
+/** Day 134 evening: fixed-pin persistent startup negative controls.
+ * Direct fixture edits below are not a production recovery/resealing API.
+ */
+function checkPersistentHistoricalEvidence(){
+  for(const [mode,error] of [
+    ["bad-signature",/ADMIN_HISTORY_SIGNATURE_INVALID/],
+    ["row-mismatch",/ADMIN_HISTORY_ROW_MISMATCH/],
+    ["future-epoch",/ADMIN_HISTORY_INVALID/]
+  ]){
+    const x=fixture(true,true);
+    try{
+      const s=x.open();
+      assert.equal(s.executeAdmin(x.wire(x.fields(s,"REVOKE_KEY",["client","old"],0))),1);
+      s.seal();
+      x.reopen();
+      x.setNow(100000);
+      const before=x.snap(),sealed=x.open().seal();
+      assert.deepEqual(x.snap(),before);
+      const row=x.db.prepare("SELECT * FROM root_admin_audit WHERE seq=1").get();
+      const d=JSON.parse(row.detail);
+      if(mode==="bad-signature"){
+        const other=generateKeyPairSync("ed25519");
+        d[2][1]=signature(other,d[2][0]);
+      }else if(mode==="row-mismatch"){
+        x.db.prepare("UPDATE root_admin_audit SET approval=? WHERE seq=1").run("other");
+      }else{
+        d[2][0][4]=sealed.epoch+1;
+        d[2][1]=signature(x.issuer,d[2][0]);
+      }
+      x.db.prepare("UPDATE root_admin_audit SET detail=? WHERE seq=1").run(JSON.stringify(d));
+      const changed=x.snap();
+      assert.notEqual(changed.adminHead,before.adminHead,mode);
+      assert.throws(()=>x.open(),/ANCHOR_STATE_MISMATCH/,mode);
+      assert.deepEqual(x.anchor.read(),sealed);
+      // Synthetic matching commitment: isolate the inner verification gate.
+      const rec=JSON.parse(x.adb.prepare("SELECT record FROM root_epoch_anchor WHERE singleton=1").get().record);
+      rec[5]=changed.auditCount;rec[6]=changed.auditHead;rec[7]=changed.stateDigest;
+      rec[9]=changed.adminCount;rec[10]=changed.adminHead;
+      x.adb.prepare("UPDATE root_epoch_anchor SET record=? WHERE singleton=1").run(JSON.stringify(rec));
+      x.reopen();
+      const rejected=x.anchor.read();
+      assert.equal(rejected.phase,"SEALED");
+      assert.equal(rejected.stateDigest,x.snap().stateDigest);
+      assert.throws(()=>x.open(),error,mode);
+      assert.deepEqual(x.anchor.read(),rejected,mode);
+      assert.deepEqual(x.snap(),changed,mode);
+    }finally{x.close();}
+  }
+  console.log("Day 134 persistent pinned history: expired positive control, integrity rejection, bad signature, row mismatch, future epoch and no OPEN passed.");
 }
